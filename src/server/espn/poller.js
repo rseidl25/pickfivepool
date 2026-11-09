@@ -12,6 +12,7 @@ const TOTAL_WEEKS = 18;
 const SEASON_TYPE = 2; // regular season, matches the old scraper
 const LIVE_INTERVAL_MS = 60 * 1000; // 60s while any game is in progress
 const IDLE_INTERVAL_MS = 10 * 60 * 1000; // 10min otherwise, matches the old cron cadence
+const FIRESTORE_TIMEOUT_MS = 30 * 1000;
 
 let latestGames = [];
 let lastUpdated = null;
@@ -68,8 +69,21 @@ function carryForwardOdds(freshWeek, previousWeek) {
   return freshWeek;
 }
 
+// Firestore calls have no built-in deadline, and scheduleNextPoll() only
+// queues the next poll after this one settles — so a single hung call (seen
+// in prod on 2026-11-05, likely a dropped connection on the Pi) silently
+// stopped all polling for days. Cap them so a hang becomes a normal failed
+// cycle and the loop keeps going.
+function withTimeout(promise, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${FIRESTORE_TIMEOUT_MS / 1000}s`)), FIRESTORE_TIMEOUT_MS);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function getSeasonYear() {
-  const snap = await db.collection("config").doc("season").get();
+  const snap = await withTimeout(db.collection("config").doc("season").get(), "Season config read");
   return snap.data()?.year;
 }
 
@@ -92,10 +106,10 @@ async function pollOnce() {
   lastUpdated = new Date();
   writeDiskCache(latestGames);
 
-  await db
-    .collection("seasons")
-    .doc(String(year))
-    .set({ games: latestGames }, { merge: true });
+  await withTimeout(
+    db.collection("seasons").doc(String(year)).set({ games: latestGames }, { merge: true }),
+    "Season games write"
+  );
 
   const anyInProgress = results.some((w) => w.games.some((g) => g.status === "In Progress"));
   return anyInProgress;
