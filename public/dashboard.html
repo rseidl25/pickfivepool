@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=2">
 
   <link rel="stylesheet" href="../src/css/m3-tokens.css?v=16">
-  <link rel="stylesheet" href="../src/css/dashboard/dashboard.css?v=103">
+  <link rel="stylesheet" href="../src/css/dashboard/dashboard.css?v=112">
 </head>
 <body>
   <div id="page-loading-overlay" class="page-loading-overlay">
@@ -136,6 +136,7 @@
            at the bottom of the tab rail; mobile: the horizontal scrolling
            strip it's always been). -->
       <aside class="week-rail" id="week-rail">
+        <div id="week-overall-slot" class="week-overall-slot" hidden></div>
         <div class="week-chip-row m3-scroll-x">
           <div id="week-buttons" class="week-buttons"></div>
         </div>
@@ -391,7 +392,12 @@
 
         <div id="stats-season-panel" class="stats-panel">
           <table class="stats-table">
-            <thead><tr><th>Player</th><th>Highest Week</th><th>Weeks Won</th><th>Win %</th><th>Streak</th></tr></thead>
+            <thead><tr>
+              <th>Player</th>
+              <th><span class="th-full">Highest Week</span><span class="th-short">Best Week</span></th>
+              <th><span class="th-full">Weeks Won</span><span class="th-short">Wins</span></th>
+              <th>Win %</th>
+            </tr></thead>
             <tbody id="stats-season-body"></tbody>
           </table>
         </div>
@@ -452,6 +458,6 @@
     </div>
   </div>
 
-  <script type="module" src="../src/js/dashboard/dashboard.js?v=79"></script>
+  <script type="module" src="../src/js/dashboard/dashboard.js?v=87"></script>
 </body>
 </html>

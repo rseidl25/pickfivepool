@@ -207,6 +207,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const navButtons = document.querySelectorAll("[data-tab]");
   const sections = document.querySelectorAll(".tab-section");
   const weekButtonsContainer = document.getElementById("week-buttons");
+  const weekOverallSlot = document.getElementById("week-overall-slot");
   const leaderboardTitle = document.getElementById("leaderboard-title");
   const picksTitle = document.getElementById("picks-title");
   const myWeekTitle = document.getElementById("my-week-title");
@@ -713,26 +714,25 @@ document.addEventListener("DOMContentLoaded", async () => {
   statsTabHof.onclick = async () => { switchStatsTab("hof"); await populateHofYears(); };
 
   async function loadSeasonStats() {
-    statsSeasonBody.innerHTML = "<tr><td colspan='5'>Loading...</td></tr>";
+    statsSeasonBody.innerHTML = "<tr><td colspan='4'>Loading...</td></tr>";
     try {
       const stats = await fetchLeagueStats(currentLeagueId);
       statsSeasonBody.innerHTML = "";
       if (stats.length === 0) {
-        statsSeasonBody.innerHTML = "<tr><td colspan='5'>No picks made yet this season.</td></tr>";
+        statsSeasonBody.innerHTML = "<tr><td colspan='4'>No picks made yet this season.</td></tr>";
       }
       stats.forEach((s) => {
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td>${s.displayName || "Unknown"}</td>
-          <td>${s.highestWeek ? `${s.highestWeek.week.replace("week", "Week ")} (${s.highestWeek.total})` : "--"}</td>
+          <td>${s.highestWeek ? `<span class="stats-hw"><span class="stats-hw-wk">${s.highestWeek.week.replace("week", "Week ")}</span><span class="stats-hw-pts">${s.highestWeek.total}</span></span>` : "--"}</td>
           <td>${s.weeksWon}</td>
           <td>${Math.round(s.winPct * 100)}%</td>
-          <td>${s.currentStreak}</td>
         `;
         statsSeasonBody.appendChild(tr);
       });
     } catch (err) {
-      statsSeasonBody.innerHTML = `<tr><td colspan='5'>Error: ${err.message}</td></tr>`;
+      statsSeasonBody.innerHTML = `<tr><td colspan='4'>Error: ${err.message}</td></tr>`;
     }
   }
 
@@ -911,6 +911,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     renderWeekButtons();
     updateTitles();
+    // Land on the current week immediately (no slide-in), before any data
+    // fetches, so the strip is already in place when the tab appears.
+    const currentWeekBtn = Array.from(weekButtonsContainer.children).find((b) => Number(b.dataset.week) === currentWeek);
+    if (currentWeekBtn && tab !== "message-board") scrollWeekToStart(currentWeekBtn);
 
     if (!currentLeagueId) {
       if (tab === "leaderboard") {
@@ -959,17 +963,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       loadPlayers();
       loadTeamsDropdown();
       loadWeeklyPicks(currentWeek);
-      const btn = Array.from(weekButtonsContainer.children).find((b) => Number(b.dataset.week) === currentWeek);
-      if (btn) {
-        setActiveWeekButton(btn);
-        btn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
-      }
+      if (currentWeekBtn) setActiveWeekButton(currentWeekBtn);
     }
-    if (tab === "leaderboard") {
-      loadLeaderboard();
-      const btn = Array.from(weekButtonsContainer.children).find((b) => Number(b.dataset.week) === currentWeek);
-      if (btn) btn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
-    }
+    if (tab === "leaderboard") loadLeaderboard();
     if (tab === "my-week") loadMyWeek(currentWeek);
     if (tab === "message-board") {
       loadPosts();
@@ -990,6 +986,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   // =========================
   function renderWeekButtons() {
     weekButtonsContainer.innerHTML = "";
+    weekOverallSlot.innerHTML = "";
+    weekOverallSlot.hidden = currentTab !== "leaderboard";
 
     if (currentTab === "leaderboard") {
       const overallBtn = document.createElement("button");
@@ -1002,7 +1000,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         setActiveWeekButton(overallBtn);
         loadLeaderboard();
       });
-      weekButtonsContainer.appendChild(overallBtn);
+      // Lives in its own slot outside the scrolling list so it stays put
+      // (see .week-overall-slot in dashboard.css).
+      weekOverallSlot.appendChild(overallBtn);
       if (currentWeek === null) setActiveWeekButton(overallBtn);
     }
 
@@ -1027,6 +1027,30 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
+  // Mobile week strip helpers. The strip is .week-chip-row (the scroller);
+  // desktop's vertical rail just scrolls the chip into view as before.
+  const mobileWeekStrip = window.matchMedia("(max-width: 840px)");
+
+  // Makes `btn` the first chip visible in the strip — the chip before it is
+  // scrolled just out of view (not peeking out). Where the current week
+  // lands on load. Late weeks (~16+) can't reach the left edge because the
+  // strip stops scrolling with Week 18 at the right, so they land as far
+  // left as the strip allows.
+  function scrollWeekToStart(btn) {
+    const row = weekButtonsContainer.parentElement;
+    if (!mobileWeekStrip.matches) {
+      btn.scrollIntoView({ inline: "nearest", block: "nearest" });
+      return;
+    }
+    if (!btn.previousElementSibling) {
+      row.scrollTo({ left: 0 }); // first chip keeps its leading padding
+      return;
+    }
+    const gap = parseFloat(getComputedStyle(weekButtonsContainer).columnGap) || 0;
+    const offset = btn.getBoundingClientRect().left - row.getBoundingClientRect().left;
+    row.scrollTo({ left: row.scrollLeft + offset - gap + 1 });
+  }
+
   function updateTitles() {
     if (currentTab === "leaderboard") {
       leaderboardTitle.textContent = currentWeek === null ? "OVERALL LEADERBOARD" : `WEEK ${currentWeek} LEADERBOARD`;
@@ -1038,7 +1062,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function setActiveWeekButton(activeBtn) {
-    weekButtonsContainer.querySelectorAll(".week-chip").forEach((btn) => btn.classList.remove("selected"));
+    weekRail.querySelectorAll(".week-chip").forEach((btn) => btn.classList.remove("selected"));
     if (activeBtn) activeBtn.classList.add("selected");
   }
 

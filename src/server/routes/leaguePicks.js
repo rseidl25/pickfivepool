@@ -7,6 +7,7 @@ import * as store from "../store.js";
 import { getGames } from "../espn/poller.js";
 import { computeScores } from "../scoring.js";
 import { simulateWeekChances } from "../winProbability.js";
+import { sortedScoredWeeks, resolveWeekWinners } from "../weekWinners.js";
 
 const router = Router({ mergeParams: true }); // mergeParams lets it see :id from the parent mount
 
@@ -68,33 +69,12 @@ router.get("/scores", requireAuth, requireLeagueMember, (req, res) => {
 // GET /api/leagues/:id/stats — in-season fun stats
 router.get("/stats", requireAuth, requireLeagueMember, (req, res) => {
   const league = req.league;
-  const scores = computeScores(submittedSeasonPicks(league), getGames());
+  const games = getGames();
+  const scores = computeScores(submittedSeasonPicks(league), games);
 
-  const allWeeks = new Set();
-  for (const data of Object.values(scores)) {
-    Object.keys(data.weeks).forEach((w) => allWeeks.add(w));
-  }
-  const sortedWeeks = [...allWeeks].sort(
-    (a, b) => parseInt(a.replace("week", ""), 10) - parseInt(b.replace("week", ""), 10)
-  );
-
-  // per completed week, who had the strictly-highest total (ties share it, an
-  // all-zero week counts as no one winning it)
-  const weekWinners = {};
-  for (const week of sortedWeeks) {
-    let maxTotal = 0;
-    let leaders = [];
-    for (const [uid, data] of Object.entries(scores)) {
-      const total = data.weeks[week]?.total ?? 0;
-      if (total > maxTotal) {
-        maxTotal = total;
-        leaders = [uid];
-      } else if (total === maxTotal && total > 0) {
-        leaders.push(uid);
-      }
-    }
-    weekWinners[week] = leaders;
-  }
+  const sortedWeeks = sortedScoredWeeks(scores);
+  const resolved = resolveWeekWinners(scores, games);
+  const weekWinners = Object.fromEntries(sortedWeeks.map((w) => [w, resolved[w].winners]));
 
   const stats = Object.entries(scores).map(([uid, data]) => {
     let highestWeek = null;
@@ -121,6 +101,12 @@ router.get("/stats", requireAuth, requireLeagueMember, (req, res) => {
       winPct: totalWeeksPlayed ? weeksWon / totalWeeksPlayed : 0,
       currentStreak,
     };
+  });
+
+  // Alphabetical by player name (case-insensitive); nameless entries last.
+  stats.sort((a, b) => {
+    if (!a.displayName || !b.displayName) return !a.displayName - !b.displayName;
+    return a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" });
   });
 
   res.json(stats);
@@ -252,30 +238,10 @@ router.get("/seasons", requireAuth, hallOfFameRateLimit, requireLeagueMember, as
 // plus weeks-won and win% for the same finished-season view. Separate from
 // /stats' per-week logic since /stats' currentStreak is trailing-only,
 // appropriate mid-season but not for a season-in-the-books retrospective.
-function computeSeasonAwardsPerUser(scores) {
-  const allWeeks = new Set();
-  for (const data of Object.values(scores)) {
-    Object.keys(data.weeks).forEach((w) => allWeeks.add(w));
-  }
-  const sortedWeeks = [...allWeeks].sort(
-    (a, b) => parseInt(a.replace("week", ""), 10) - parseInt(b.replace("week", ""), 10)
-  );
-
-  const weekWinners = {};
-  for (const week of sortedWeeks) {
-    let maxTotal = 0;
-    let leaders = [];
-    for (const [uid, data] of Object.entries(scores)) {
-      const total = data.weeks[week]?.total ?? 0;
-      if (total > maxTotal) {
-        maxTotal = total;
-        leaders = [uid];
-      } else if (total === maxTotal && total > 0) {
-        leaders.push(uid);
-      }
-    }
-    weekWinners[week] = leaders;
-  }
+function computeSeasonAwardsPerUser(scores, games) {
+  const sortedWeeks = sortedScoredWeeks(scores);
+  const resolved = resolveWeekWinners(scores, games);
+  const weekWinners = Object.fromEntries(sortedWeeks.map((w) => [w, resolved[w].winners]));
 
   const perUser = {};
   for (const [uid, data] of Object.entries(scores)) {
@@ -287,7 +253,8 @@ function computeSeasonAwardsPerUser(scores) {
     }
 
     const weeksWon = sortedWeeks.filter((w) => weekWinners[w].includes(uid)).length;
-    const tiedWeeks = sortedWeeks.filter((w) => weekWinners[w].length > 1 && weekWinners[w].includes(uid)).length;
+    // "Most Ties" counts weeks tied for the top score, before the tiebreak.
+    const tiedWeeks = sortedWeeks.filter((w) => resolved[w].topScorers.length > 1 && resolved[w].topScorers.includes(uid)).length;
 
     let longestStreak = 0;
     let running = 0;
@@ -366,7 +333,7 @@ router.get("/seasons/:year", requireAuth, hallOfFameRateLimit, requireLeagueMemb
   }
 
   const scores = computeScores(leaguePicksMap, games);
-  const perUserAwards = computeSeasonAwardsPerUser(scores);
+  const perUserAwards = computeSeasonAwardsPerUser(scores, games);
 
   const standings = [];
   for (const [uid, data] of Object.entries(scores)) {

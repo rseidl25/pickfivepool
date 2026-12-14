@@ -116,16 +116,23 @@ html, body { height: 100%; }
   flex-shrink: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--md-sys-color-surface-container-high);
+  /* Held in a variable so the sticky "Overall" chip (mobile) can paint the
+     same tone over the strip's left padding. */
+  --week-rail-bg: var(--md-sys-color-surface-container-high);
+  /* Panel behind the sticky "Overall" chip (mobile) — matches the bottom
+     nav bar's tone (.m3-nav-bar in m3-tokens.css). */
+  --overall-dock-bg: var(--md-sys-color-surface-container-low);
+  background: var(--week-rail-bg);
   transition: width var(--md-sys-motion-duration-medium) var(--md-sys-motion-easing-standard);
 }
 :root[data-theme="original"] .week-rail {
-  background: color-mix(in srgb, var(--md-sys-color-primary) 55%, var(--md-sys-color-primary-container));
+  --week-rail-bg: color-mix(in srgb, var(--md-sys-color-primary) 55%, var(--md-sys-color-primary-container));
+  --overall-dock-bg: var(--md-sys-color-primary-container);
 }
 /* Light theme: swapped with .m3-top-app-bar's tone (m3-tokens.css) — see
    that rule's comment. */
 :root[data-theme="light"] .week-rail {
-  background: var(--md-sys-color-surface-container);
+  --week-rail-bg: var(--md-sys-color-surface-container);
 }
 
 .week-chip-row {
@@ -136,6 +143,12 @@ html, body { height: 100%; }
 }
 .week-buttons { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .week-chip { flex-shrink: 0; width: auto; min-width: 96px; justify-content: center; }
+/* Leaderboard-only "Overall" chip, held outside the scrolling list so it
+   never scrolls away (desktop: top of the rail; mobile: a panel at the
+   strip's left — see the mobile block below). */
+.week-overall-slot { display: flex; justify-content: center; flex-shrink: 0; padding-top: 12px; }
+.week-overall-slot[hidden],
+.week-rail.collapsed .week-overall-slot { display: none; }
 
 .week-rail.collapsed { width: 0; }
 .week-rail.collapsed .week-chip-row { display: none; }
@@ -942,6 +955,37 @@ html, body { height: 100%; }
 .stats-table th, .stats-table td { padding: 8px; border-bottom: 1px solid var(--md-sys-color-outline-variant); text-align: left; }
 .stats-table th { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
 .stats-table td { color: var(--md-sys-color-on-surface); }
+/* Header labels come in a full + short form (dashboard.html); the short one
+   is mobile-only. Highest Week cells are split into week + points so
+   desktop reads "Week 12 (87)" and mobile can stack them points-first. */
+.stats-table .th-short { display: none; }
+.stats-hw-pts::before { content: " ("; }
+.stats-hw-pts::after { content: ")"; }
+
+/* Mobile: all four columns fit the modal with no sideways scroll — fixed
+   column widths, short headers, tighter padding, the Highest Week cell
+   stacked (points over week), and long names wrapping instead of widening
+   the table. */
+@media (max-width: 840px) {
+  #league-stats-modal .modal-body { padding-left: 12px; padding-right: 12px; }
+  .stats-table { table-layout: fixed; font-size: 12px; }
+  .stats-table th, .stats-table td { padding: 8px 4px; }
+  .stats-table th { line-height: 1.2; vertical-align: bottom; }
+  .stats-table .th-full { display: none; }
+  .stats-table .th-short { display: inline; }
+  .stats-table th:nth-child(1) { width: 40%; }
+  .stats-table th:nth-child(2) { width: 24%; }
+  .stats-table th:nth-child(3),
+  .stats-table th:nth-child(4) { width: 18%; }
+  .stats-table th:not(:first-child),
+  .stats-table td:not(:first-child) { text-align: center; }
+  .stats-table td:first-child { overflow-wrap: anywhere; padding-left: 6px; }
+  .stats-hw { display: flex; flex-direction: column-reverse; align-items: center; }
+  .stats-hw-pts { font-weight: 600; }
+  .stats-hw-wk { font-size: 11px; color: var(--md-sys-color-on-surface-variant); }
+  .stats-hw-pts::before,
+  .stats-hw-pts::after { content: none; }
+}
 .inline-field { display: flex; gap: 8px; margin-bottom: 12px; }
 .inline-field select { flex: 1; height: 40px; }
 /* Hall of Fame "trophy case" — one consistent look drawn from the theme's
@@ -1097,9 +1141,29 @@ html, body { height: 100%; }
      strip, always visible, no toggle. */
   .week-rail { flex-direction: row; width: 100%; }
   .week-rail-toggle { display: none; }
-  .week-chip-row { flex: initial; overflow-y: visible; overflow-x: auto; padding: 8px 12px; }
-  .week-buttons { flex-direction: row; gap: 8px; }
+  /* flex: 1 + min-width: 0 so the strip takes whatever width the Overall
+     slot leaves and scrolls inside it. */
+  /* No right padding: the ::after spacer below is the trailing space. */
+  .week-chip-row { flex: 1; min-width: 0; overflow-y: visible; overflow-x: auto; padding: 8px 0 8px 16px; }
+  /* max-content: the row must actually be as wide as its chips + spacer —
+     an empty spacer merely overflowing a screen-wide row adds no scroll
+     room. */
+  .week-buttons { flex-direction: row; gap: 8px; width: max-content; }
+  /* A small fixed cushion after Week 18 (4px + the 8px chip gap = 12px) —
+     the strip stops scrolling there, with Week 18 near the right edge. */
+  .week-buttons::after { content: ""; flex: 0 0 4px; }
   .week-chip { width: auto; justify-content: center; }
+  /* Leaderboard's "Overall" chip: a solid panel (bottom-nav-bar tone) beside
+     the scrolling strip, outside it — the week chips vanish at its edge, and
+     since it isn't in the scroller at all it can't jitter the way a sticky
+     element does on phone momentum-scrolling. */
+  .week-overall-slot {
+    position: relative;
+    z-index: 1;
+    padding: 8px 10px 8px 12px;
+    background: var(--overall-dock-bg);
+    box-shadow: 4px 0 6px -2px rgba(0, 0, 0, 0.35);
+  }
 
   /* Extra top padding beyond the desktop value — without it the leaderboard
      table / filter dropdowns crowd right up against the week-select row. */
