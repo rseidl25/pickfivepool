@@ -180,48 +180,18 @@ function decidedTotalForWeek(weekData, gamesForWeek) {
   return total;
 }
 
-// GET /api/leagues/:id/my-week?week=N
-router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
-  const league = req.league;
-  const week = req.query.week;
-  if (!week) {
-    return res.status(400).json({ error: "?week=N is required" });
-  }
-  const weekKey = `week${week}`;
-  const gamesForWeek = getGames().find((g) => g.week === parseInt(week, 10))?.games || [];
+// My Week's win / top-3 chances and rooting guide: the one expensive part of
+// the tab (a full enumeration of the week's undecided games, see
+// winProbability.js). Saved per player and only recomputed when something it
+// depends on changes — the week's games (scores, clock, odds), anyone's
+// picks for the week, or the season standings — so reopening My Week, or a
+// whole league checking it on a quiet Saturday, costs nothing after the
+// first load.
+const myWeekChanceCache = new Map(); // `${leagueId}:${weekKey}:${uid}` -> { inputKey, result }
 
-  const myWeekData = league.seasonPicks.get(req.uid)?.get(weekKey);
+function myWeekChances(leagueId, league, uid, weekKey, gamesForWeek) {
+  const myWeekData = league.seasonPicks.get(uid)?.get(weekKey);
   const bonusPick = myWeekData?.bonusPick || null;
-  const teamsToWatch = (myWeekData?.teamsPicked || [])
-    .map((p) => p.team)
-    .filter((team) => team !== bonusPick);
-
-  // Scored per-team points for the caller's own picks — computed directly
-  // from their raw picks (not submittedSeasonPicks), since the "hidden until
-  // fully submitted" rule is about shielding picks from OTHER members, not
-  // from the player viewing their own in-progress week.
-  const myOwnPicksMap = new Map([[req.uid, league.seasonPicks.get(req.uid) || new Map()]]);
-  const myScoredWeek = computeScores(myOwnPicksMap, getGames())[req.uid]?.weeks?.[weekKey] || { teams: {}, total: 0 };
-
-  const myDecidedTotal = decidedTotalForWeek(myWeekData, gamesForWeek);
-
-  // Other members' still-undecided picks that would put them ahead of the
-  // caller's current locked-in total if that team wins — a simple deduped
-  // list of team names, matching the "Hate watch: Team 1 / Team 2" sketch
-  // (not attributed per-opponent).
-  const hateWatchSet = new Set();
-  for (const [uid, weeksMap] of submittedSeasonPicks(league).entries()) {
-    if (uid === req.uid) continue;
-    const theirWeekData = weeksMap.get(weekKey);
-    if (!theirWeekData) continue;
-    const theirDecidedTotal = decidedTotalForWeek(theirWeekData, gamesForWeek);
-
-    for (const pick of theirWeekData.teamsPicked || []) {
-      const game = gamesForWeek.find((g) => g.homeTeam.includes(pick.team) || g.awayTeam.includes(pick.team));
-      if (!game || game.status === "Completed") continue;
-      if (theirDecidedTotal + 10 > myDecidedTotal) hateWatchSet.add(pick.team);
-    }
-  }
 
   // Season points from every OTHER week (this week's total is added back in
   // per simulated outcome), so the rooting guide can rank on the overall
@@ -229,16 +199,23 @@ router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
   const submittedPicks = submittedSeasonPicks(league);
   const allScores = computeScores(submittedPicks, getGames());
   const priorOverall = {};
-  for (const [uid, data] of Object.entries(allScores)) {
-    priorOverall[uid] = data.overall - (data.weeks[weekKey]?.total ?? 0);
+  for (const [id, data] of Object.entries(allScores)) {
+    priorOverall[id] = data.overall - (data.weeks[weekKey]?.total ?? 0);
   }
+
+  const weekPicks = [...submittedPicks.entries()].map(([id, weeksMap]) => [id, weeksMap.get(weekKey) || null]);
+  const inputKey = JSON.stringify([gamesForWeek, weekPicks, priorOverall, myWeekData || null]);
+  const cacheKey = `${leagueId}:${weekKey}:${uid}`;
+  const cached = myWeekChanceCache.get(cacheKey);
+  if (cached?.inputKey === inputKey) return cached.result;
+
   const { winChancePct, top3ChancePct, winProbability, expectedRank, rootingGuide } =
-    simulateWeekChances(submittedPicks, gamesForWeek, weekKey, req.uid, priorOverall);
+    simulateWeekChances(submittedPicks, gamesForWeek, weekKey, uid, priorOverall);
 
   // Context for each guide row: how many OTHER players picked each side.
   const othersPicked = {};
-  for (const [uid, weeksMap] of submittedPicks.entries()) {
-    if (uid === req.uid) continue;
+  for (const [id, weeksMap] of submittedPicks.entries()) {
+    if (id === uid) continue;
     for (const pick of weeksMap.get(weekKey)?.teamsPicked || []) {
       othersPicked[pick.team] = (othersPicked[pick.team] || 0) + 1;
     }
@@ -256,20 +233,61 @@ router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
     })),
   };
 
+  const result = { winChancePct, top3ChancePct, rootingGuide: guide };
+  myWeekChanceCache.set(cacheKey, { inputKey, result });
+  return result;
+}
+
+// Everything on My Week except the chances: your picks and their points,
+// hate-watch, most picked. Cheap — no simulation.
+function myWeekBasics(league, uid, week, weekKey, gamesForWeek) {
+  const myWeekData = league.seasonPicks.get(uid)?.get(weekKey);
+  const bonusPick = myWeekData?.bonusPick || null;
+  const teamsToWatch = (myWeekData?.teamsPicked || [])
+    .map((p) => p.team)
+    .filter((team) => team !== bonusPick);
+
+  // Scored per-team points for the caller's own picks — computed directly
+  // from their raw picks (not submittedSeasonPicks), since the "hidden until
+  // fully submitted" rule is about shielding picks from OTHER members, not
+  // from the player viewing their own in-progress week.
+  const myOwnPicksMap = new Map([[uid, league.seasonPicks.get(uid) || new Map()]]);
+  const myScoredWeek = computeScores(myOwnPicksMap, getGames())[uid]?.weeks?.[weekKey] || { teams: {}, total: 0 };
+
+  const myDecidedTotal = decidedTotalForWeek(myWeekData, gamesForWeek);
+
+  // Other members' still-undecided picks that would put them ahead of the
+  // caller's current locked-in total if that team wins — a simple deduped
+  // list of team names, matching the "Hate watch: Team 1 / Team 2" sketch
+  // (not attributed per-opponent).
+  const hateWatchSet = new Set();
+  for (const [id, weeksMap] of submittedSeasonPicks(league).entries()) {
+    if (id === uid) continue;
+    const theirWeekData = weeksMap.get(weekKey);
+    if (!theirWeekData) continue;
+    const theirDecidedTotal = decidedTotalForWeek(theirWeekData, gamesForWeek);
+
+    for (const pick of theirWeekData.teamsPicked || []) {
+      const game = gamesForWeek.find((g) => g.homeTeam.includes(pick.team) || g.awayTeam.includes(pick.team));
+      if (!game || game.status === "Completed") continue;
+      if (theirDecidedTotal + 10 > myDecidedTotal) hateWatchSet.add(pick.team);
+    }
+  }
+
   // How many players (league-wide) picked each team this week, for the top-5
   // "Most Picked Teams" list. Gated the same way as everywhere else that
   // aggregates other members' picks — hidden until they've submitted the
   // whole season — except the caller's own pick always counts, even if they
   // haven't submitted yet, since it's their own week being displayed to them.
   const teamCounts = {};
-  for (const [uid, weeksMap] of submittedSeasonPicks(league).entries()) {
+  for (const [, weeksMap] of submittedSeasonPicks(league).entries()) {
     const theirWeekData = weeksMap.get(weekKey);
     if (!theirWeekData) continue;
     for (const pick of theirWeekData.teamsPicked || []) {
       teamCounts[pick.team] = (teamCounts[pick.team] || 0) + 1;
     }
   }
-  if (!league.submissions.get(req.uid)?.submitted) {
+  if (!league.submissions.get(uid)?.submitted) {
     for (const pick of myWeekData?.teamsPicked || []) {
       teamCounts[pick.team] = (teamCounts[pick.team] || 0) + 1;
     }
@@ -279,7 +297,7 @@ router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
     .sort((a, b) => b.count - a.count || a.team.localeCompare(b.team))
     .slice(0, 5);
 
-  res.json({
+  return {
     week: parseInt(week, 10),
     bonusPick,
     teamsToWatch,
@@ -287,10 +305,35 @@ router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
     total: myScoredWeek.total,
     hateWatch: [...hateWatchSet],
     mostPickedTeams,
-    winChancePct,
-    top3ChancePct,
-    rootingGuide: guide,
-  });
+  };
+}
+
+// GET /api/leagues/:id/my-week?week=N[&parts=basic] — everything My Week
+// shows. parts=basic skips the chances (the dashboard asks for those
+// separately, below, so your picks can show without waiting on them); the
+// v1 dashboard still asks for the whole thing in one go.
+router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
+  const week = req.query.week;
+  if (!week) {
+    return res.status(400).json({ error: "?week=N is required" });
+  }
+  const weekKey = `week${week}`;
+  const gamesForWeek = getGames().find((g) => g.week === parseInt(week, 10))?.games || [];
+  const basics = myWeekBasics(req.league, req.uid, week, weekKey, gamesForWeek);
+  if (req.query.parts === "basic") return res.json(basics);
+  res.json({ ...basics, ...myWeekChances(req.params.id, req.league, req.uid, weekKey, gamesForWeek) });
+});
+
+// GET /api/leagues/:id/my-week/chances?week=N — just the win / top-3
+// chances and the rooting guide.
+router.get("/my-week/chances", requireAuth, requireLeagueMember, (req, res) => {
+  const week = req.query.week;
+  if (!week) {
+    return res.status(400).json({ error: "?week=N is required" });
+  }
+  const weekKey = `week${week}`;
+  const gamesForWeek = getGames().find((g) => g.week === parseInt(week, 10))?.games || [];
+  res.json(myWeekChances(req.params.id, req.league, req.uid, weekKey, gamesForWeek));
 });
 
 // GET /api/leagues/:id/seasons — years this league has real pick data for,

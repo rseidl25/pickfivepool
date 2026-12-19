@@ -230,16 +230,11 @@ function enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid, pri
   if (players.length === 0) {
     return { callerWinProbability: 0, callerTop3Probability: 0, totalOutcomes: 1 << undecidedGames.length, winningOutcomes: 0, rootingGuide: null };
   }
-  const callerPlaying = players.some((p) => p.uid === callerUid);
+  const callerIdx = players.findIndex((p) => p.uid === callerUid);
+  const callerPlaying = callerIdx >= 0;
   const trackGuide = priorOverall != null && callerPlaying;
   const prior = players.map((p) => priorOverall?.[p.uid] ?? 0);
-  // Per undecided game i: P(home won), P(caller wins week AND home won),
-  // E[caller's season rank * 1{home won}] — plus the unconditional totals.
-  const pHome = new Array(undecidedGames.length).fill(0);
-  const pWinAndHome = new Array(undecidedGames.length).fill(0);
-  const eRankAndHome = new Array(undecidedGames.length).fill(0);
-  let eRank = 0;
-  const distinctHigherOverall = [];
+  const n = undecidedGames.length;
 
   // Bucket only the *caller's own* live bonus pick, not everyone's — an
   // earlier version bucketed every player's bonus game and measured ~4s for
@@ -253,8 +248,8 @@ function enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid, pri
   // magnitude as the original plain-2^k version (one game gets a few extra
   // states instead of 2, nothing else changes) regardless of how many other
   // players also have a live bonus pick.
-  const homeMode = new Array(undecidedGames.length).fill("none");
-  const awayMode = new Array(undecidedGames.length).fill("none");
+  const homeMode = new Array(n).fill("none");
+  const awayMode = new Array(n).fill("none");
   for (const player of players) {
     const isCaller = player.uid === callerUid;
     for (const sp of player.swingPicks) {
@@ -272,86 +267,179 @@ function enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid, pri
   const gameStates = undecidedGames.map((game, i) => buildGameStates(game, homeWinProbs[i], homeMode[i], awayMode[i]));
   const stateCounts = gameStates.map((s) => s.length);
   const totalOutcomes = stateCounts.reduce((a, b) => a * b, 1);
+  const stateProb = gameStates.map((states) => Float64Array.from(states, (s) => s.prob));
+  const stateHome = gameStates.map((states) => states.map((s) => s.homeWon));
+
+  // Speed (this runs on a Raspberry Pi, once per My Week load and once per
+  // player for League Stats): the walk below is an odometer over the games'
+  // states — game 0 ticks every step, game 1 every time game 0 wraps, and so
+  // on — so from one combination to the next usually only one game changes.
+  // Instead of rebuilding every player's total from scratch each time, it
+  // adjusts only the players with a pick riding on the games that changed
+  // (`affected` / `contrib` below). Same combinations, same weights, same
+  // results as decoding each combination independently — just less work.
+  //
+  // affected[i]: players with a still-undecided pick on game i.
+  // contrib[i][s][k]: points affected[i][k] gets from game i in state s.
+  const affected = [];
+  const contrib = [];
+  for (let i = 0; i < n; i++) {
+    const idxs = [];
+    players.forEach((p, idx) => { if (p.swingPicks.some((sp) => sp.gameIdx === i)) idxs.push(idx); });
+    affected.push(Int32Array.from(idxs));
+    contrib.push(gameStates[i].map((state) => Float64Array.from(idxs, (idx) => {
+      let pts = 0;
+      for (const sp of players[idx].swingPicks) {
+        if (sp.gameIdx !== i || state.homeWon !== sp.isHomeTeamPick) continue;
+        pts += sp.isBonus ? state.bonusPoints : 10;
+      }
+      return pts;
+    })));
+  }
+
+  // Every player's total with every game in its first state.
+  const totals = Float64Array.from(players, (p) => p.decidedTotal);
+  for (let i = 0; i < n; i++) {
+    const a = affected[i];
+    const c = contrib[i][0];
+    for (let k = 0; k < a.length; k++) totals[a[k]] += c[k];
+  }
+
+  // Competition ranking (1224) — tied players share the rank they're tied
+  // for, same rule used everywhere else scores are ranked in this app
+  // (leaderboard, "T-4th of 16 players", etc.): rank = 1 + however many
+  // *distinct* totals beat the caller's. Totals are whole numbers (10 per
+  // pick, 10 + a whole score for a bonus), so distinct values are counted in
+  // one pass by stamping "seen in this combination" at each total's index,
+  // rather than searching a list of seen values for every player. Falls back
+  // to that list search if a total ever weren't a small whole number.
+  const best = Float64Array.from(players, (p) => p.decidedTotal);
+  for (let i = 0; i < n; i++) {
+    const a = affected[i];
+    for (let k = 0; k < a.length; k++) {
+      let m = 0;
+      for (const c of contrib[i]) m = Math.max(m, c[k]);
+      best[a[k]] += m;
+    }
+  }
+  const values = [...players.map((p) => p.decidedTotal), ...prior, ...contrib.flatMap((states) => states.flatMap((c) => [...c]))];
+  const weekMax = Math.max(0, ...best);
+  const overallMax = Math.max(0, ...best.map((b, idx) => b + prior[idx]));
+  const useStamps = values.every((v) => Number.isInteger(v) && v >= 0) && overallMax <= 1e6;
+  const weekStamp = useStamps ? new Int32Array(weekMax + 1) : null;
+  const overallStamp = useStamps && trackGuide ? new Int32Array(overallMax + 1) : null;
+  const seen = [];
+  let stampId = 0;
+
+  // Rooting guide, per undecided game i: P(home won), P(caller wins week AND
+  // home won), E[caller's season rank * 1{home won}] — plus the unconditional
+  // E[rank]. Each combination's share is added once to level 0; when game i
+  // changes state, the run of combinations it just spent in its old state is
+  // credited to that state (if it was a home win) and passed up to level
+  // i + 1 — exactly the per-game sums, without looping over every game for
+  // every combination.
+  const pHome = new Float64Array(n);
+  const pWinAndHome = new Float64Array(n);
+  const eRankAndHome = new Float64Array(n);
+  const accP = new Float64Array(n + 1);
+  const accR = new Float64Array(n + 1);
+  const accW = new Float64Array(n + 1);
+  let eRank = 0;
+
+  // top[i] = product of the current state probabilities of games i..n-1, so
+  // top[0] is this combination's probability; after a step only the games
+  // that changed (and those below them) need re-multiplying.
+  const digit = new Int32Array(n);
+  const top = new Float64Array(n + 1);
+  top[n] = 1;
+  for (let i = n - 1; i >= 0; i--) top[i] = stateProb[i][0] * top[i + 1];
 
   let callerWinProbability = 0;
   let callerTop3Probability = 0;
   let winningOutcomes = 0;
+  const playerCount = players.length;
 
-  const resolvedHomeWon = new Array(undecidedGames.length);
-  const resolvedBonusPoints = new Array(undecidedGames.length);
-  // Reused across every combo instead of allocating a fresh sorted array
-  // each time — this loop can run tens of thousands of times per request,
-  // and a full sort()-with-closure per combo is what made an earlier
-  // version of this (bucketing every player, not just the caller) measure
-  // ~4s for a single request. Competition rank only needs "how many
-  // *distinct* totals beat the caller's", not a full ordering, so this
-  // avoids sorting everyone entirely.
-  const allTotals = new Array(players.length);
-  const distinctHigher = [];
-
-  for (let combo = 0; combo < totalOutcomes; combo++) {
-    let rem = combo;
-    let comboProbability = 1;
-    for (let i = 0; i < undecidedGames.length; i++) {
-      const stateIdx = rem % stateCounts[i];
-      rem = (rem - stateIdx) / stateCounts[i];
-      const state = gameStates[i][stateIdx];
-      comboProbability *= state.prob;
-      resolvedHomeWon[i] = state.homeWon;
-      resolvedBonusPoints[i] = state.bonusPoints;
-    }
-    if (comboProbability === 0) continue;
-
-    let callerTotal = 0;
-    for (let idx = 0; idx < players.length; idx++) {
-      const player = players[idx];
-      let total = player.decidedTotal;
-      for (const sp of player.swingPicks) {
-        if (resolvedHomeWon[sp.gameIdx] !== sp.isHomeTeamPick) continue;
-        total += sp.isBonus ? resolvedBonusPoints[sp.gameIdx] : 10;
+  for (;;) {
+    const comboProbability = top[0];
+    if (comboProbability !== 0) {
+      const callerTotal = callerPlaying ? totals[callerIdx] : 0;
+      let higher = 0;
+      if (useStamps) {
+        stampId++;
+        for (let idx = 0; idx < playerCount; idx++) {
+          const t = totals[idx];
+          if (t > callerTotal && weekStamp[t] !== stampId) { weekStamp[t] = stampId; higher++; }
+        }
+      } else {
+        seen.length = 0;
+        for (let idx = 0; idx < playerCount; idx++) {
+          const t = totals[idx];
+          if (t > callerTotal && !seen.includes(t)) seen.push(t);
+        }
+        higher = seen.length;
       }
-      allTotals[idx] = total;
-      if (player.uid === callerUid) callerTotal = total;
-    }
+      const callerRank = higher + 1;
 
-    // Competition ranking (1224) — tied players share the rank they're
-    // tied for, same rule used everywhere else scores are ranked in this
-    // app (leaderboard, "T-4th of 16 players", etc.): rank = 1 + however
-    // many distinct totals beat the caller's.
-    distinctHigher.length = 0;
-    for (let idx = 0; idx < allTotals.length; idx++) {
-      const t = allTotals[idx];
-      if (t > callerTotal && !distinctHigher.includes(t)) distinctHigher.push(t);
-    }
-    const callerRank = distinctHigher.length + 1;
-
-    if (callerRank === 1) {
-      callerWinProbability += comboProbability;
-      winningOutcomes++;
-    }
-    if (callerRank <= 3) {
-      callerTop3Probability += comboProbability;
-    }
-
-    if (trackGuide) {
-      let callerOverall = 0;
-      for (let idx = 0; idx < players.length; idx++) {
-        if (players[idx].uid === callerUid) callerOverall = prior[idx] + allTotals[idx];
+      if (callerRank === 1) {
+        callerWinProbability += comboProbability;
+        winningOutcomes++;
       }
-      distinctHigherOverall.length = 0;
-      for (let idx = 0; idx < players.length; idx++) {
-        const t = prior[idx] + allTotals[idx];
-        if (t > callerOverall && !distinctHigherOverall.includes(t)) distinctHigherOverall.push(t);
+      if (callerRank <= 3) {
+        callerTop3Probability += comboProbability;
       }
-      const overallRank = distinctHigherOverall.length + 1;
-      eRank += comboProbability * overallRank;
-      for (let i = 0; i < undecidedGames.length; i++) {
-        if (!resolvedHomeWon[i]) continue;
-        pHome[i] += comboProbability;
-        eRankAndHome[i] += comboProbability * overallRank;
-        if (callerRank === 1) pWinAndHome[i] += comboProbability;
+
+      if (trackGuide) {
+        const callerOverall = prior[callerIdx] + totals[callerIdx];
+        let higherOverall = 0;
+        if (useStamps) {
+          for (let idx = 0; idx < playerCount; idx++) {
+            const t = prior[idx] + totals[idx];
+            if (t > callerOverall && overallStamp[t] !== stampId) { overallStamp[t] = stampId; higherOverall++; }
+          }
+        } else {
+          seen.length = 0;
+          for (let idx = 0; idx < playerCount; idx++) {
+            const t = prior[idx] + totals[idx];
+            if (t > callerOverall && !seen.includes(t)) seen.push(t);
+          }
+          higherOverall = seen.length;
+        }
+        const overallRank = higherOverall + 1;
+        eRank += comboProbability * overallRank;
+        accP[0] += comboProbability;
+        accR[0] += comboProbability * overallRank;
+        if (callerRank === 1) accW[0] += comboProbability;
       }
     }
+
+    // Next combination: tick game 0; carry into the next game whenever one
+    // wraps back to its first state.
+    let i = 0;
+    for (; i < n; i++) {
+      if (trackGuide) {
+        if (stateHome[i][digit[i]]) {
+          pHome[i] += accP[i];
+          eRankAndHome[i] += accR[i];
+          pWinAndHome[i] += accW[i];
+        }
+        accP[i + 1] += accP[i];
+        accR[i + 1] += accR[i];
+        accW[i + 1] += accW[i];
+        accP[i] = 0;
+        accR[i] = 0;
+        accW[i] = 0;
+      }
+      const from = digit[i];
+      const to = from + 1 === stateCounts[i] ? 0 : from + 1;
+      digit[i] = to;
+      const a = affected[i];
+      const cFrom = contrib[i][from];
+      const cTo = contrib[i][to];
+      for (let k = 0; k < a.length; k++) totals[a[k]] += cTo[k] - cFrom[k];
+      if (to !== 0) break;
+    }
+    if (i === n) break; // every game wrapped: all combinations visited
+    for (let j = i; j >= 0; j--) top[j] = stateProb[j][digit[j]] * top[j + 1];
   }
 
   let rootingGuide = null;

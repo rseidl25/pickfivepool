@@ -106,7 +106,10 @@ async function fetchDates() {
 }
 async function fetchLeagueScores(leagueId) { return authedFetch(`/api/leagues/${leagueId}/scores`); }
 async function fetchMyLeagues() { return authedFetch("/api/leagues/mine"); }
-async function fetchMyWeek(leagueId, week) { return authedFetch(`/api/leagues/${leagueId}/my-week?week=${week}`); }
+// My Week in two requests: the quick part (your picks, most picked) and the
+// chances + rooting guide, which run a heavier simulation on the server.
+async function fetchMyWeek(leagueId, week) { return authedFetch(`/api/leagues/${leagueId}/my-week?week=${week}&parts=basic`); }
+async function fetchMyWeekChances(leagueId, week) { return authedFetch(`/api/leagues/${leagueId}/my-week/chances?week=${week}`); }
 async function fetchLeagueStats(leagueId, week) { return authedFetch(`/api/leagues/${leagueId}/stats?week=${week}`); }
 async function fetchSeasonHistory(leagueId, year) { return authedFetch(`/api/leagues/${leagueId}/seasons/${year}`); }
 async function fetchLeagueSeasons(leagueId) { return authedFetch(`/api/leagues/${leagueId}/seasons`); }
@@ -305,6 +308,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   const mwPopularMeta = document.getElementById("mw-popular-meta");
   const rootingGuideList = document.getElementById("rooting-guide-list");
   const guideTabs = document.querySelectorAll("[data-guide-mode]");
+  const pageScroller = document.querySelector(".dashboard-main"); // the page scrolls here, not the window
+  const mwSpacer = document.getElementById("mw-scroll-spacer");
   let rootingGuideMode = "season";
   let lastRootingGuide = null;
 
@@ -314,6 +319,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const lbMe = document.getElementById("lb-me");
   const lbListMeta = document.getElementById("lb-list-meta");
   let lbRenderToken = 0;
+  let myWeekLoadToken = 0;
 
   const settingsModal = document.getElementById("settings-modal");
   const settingsTitle = document.getElementById("settings-title");
@@ -1399,10 +1405,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     myWeekMostPicked.innerHTML = "";
     mwPopularMeta.textContent = "";
     myWeekWinChance.innerHTML = kpiChance("Win the week", "--") + kpiChance("Top-3 finish", "--");
+    mwSpacer.style.height = "";
     rootingGuideList.innerHTML = `<li class="mw-empty">Working out who to root for…</li>`;
 
+    const token = ++myWeekLoadToken; // a newer load (e.g. a quick tab switch back) wins
     try {
       const [myWeek, gamesData] = await Promise.all([fetchMyWeek(currentLeagueId, week), fetchGames()]);
+      if (token !== myWeekLoadToken) return;
       const gamesForWeek = gamesData.find((g) => g.week === week)?.games || [];
       const weekData = { teams: myWeek.teams || {}, total: myWeek.total ?? 0 };
 
@@ -1482,11 +1491,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         myWeekMostPicked.appendChild(li);
       });
 
-      myWeekWinChance.innerHTML = kpiChance("Win the week", myWeek.winChancePct) + kpiChance("Top-3 finish", myWeek.top3ChancePct);
-
       renderSeasonTrend(myUid, gamesData);
-      lastRootingGuide = myWeek.rootingGuide;
-      renderRootingGuide();
     } catch (err) {
       console.error("Error loading my-week:", err);
       myWeekPicksList.innerHTML = `<li class="mw-empty">Error loading this week's data</li>`;
@@ -1494,7 +1499,95 @@ document.addEventListener("DOMContentLoaded", async () => {
       myWeekWinChance.innerHTML = "";
       lastRootingGuide = null;
       rootingGuideList.innerHTML = `<li class="mw-empty">Couldn't load the rooting guide.</li>`;
+      return;
     }
+
+    // Chances + rooting guide: asked for only once the quick part above has
+    // drawn — the server handles one request at a time, so asking for both
+    // at once could leave your picks waiting behind the simulation.
+    try {
+      const chances = await fetchMyWeekChances(currentLeagueId, week);
+      if (token !== myWeekLoadToken) return;
+      myWeekWinChance.innerHTML = kpiChance("Win the week", chances.winChancePct) + kpiChance("Top-3 finish", chances.top3ChancePct);
+      lastRootingGuide = chances.rootingGuide;
+      renderRootingGuide();
+    } catch (err) {
+      console.error("Error loading my-week chances:", err);
+      myWeekWinChance.innerHTML = kpiChance("Win the week", "--") + kpiChance("Top-3 finish", "--");
+      lastRootingGuide = null;
+      rootingGuideList.innerHTML = `<li class="mw-empty">Couldn't load the rooting guide.</li>`;
+    }
+  }
+
+  // =========================
+  // My Week: foldable cards (single-column layout)
+  // =========================
+  // Tap a card's header to fold it away. Only does anything in the
+  // single-column layout (same 900px breakpoint as dashboard.css); there the
+  // cards have no inner scrolling, so folding is how you shorten one. Which
+  // cards are folded is remembered on this device.
+  const MW_FOLD_STORAGE = "pick5_mwFolded";
+  const mwFoldQuery = window.matchMedia("(max-width: 900px)");
+  const mwFoldCards = [...document.querySelectorAll(".mw-card[data-fold-key]")];
+  const mwFolded = (() => {
+    try { return new Set(JSON.parse(localStorage.getItem(MW_FOLD_STORAGE)) || []); } catch { return new Set(); }
+  })();
+
+  function syncMwFolds() {
+    const foldable = mwFoldQuery.matches;
+    for (const card of mwFoldCards) {
+      const folded = foldable && card.classList.contains("is-folded");
+      const btn = card.querySelector(".mw-fold-btn");
+      // On desktop the header button is just a title: not in the tab order.
+      btn.tabIndex = foldable ? 0 : -1;
+      if (foldable) btn.setAttribute("aria-expanded", String(!folded));
+      else btn.removeAttribute("aria-expanded");
+      // Folded content can't be tabbed into or read out.
+      card.querySelector(".mw-fold").inert = folded;
+    }
+  }
+
+  for (const card of mwFoldCards) {
+    const key = card.dataset.foldKey;
+    card.classList.toggle("is-folded", mwFolded.has(key));
+    // The whole header is the tap target (the button inside it is the
+    // keyboard / screen-reader control; its clicks bubble up to here too).
+    card.querySelector(".mw-card-head, .rooting-guide-head").addEventListener("click", (e) => {
+      if (!mwFoldQuery.matches || e.target.closest(".guide-seg")) return;
+      const folded = card.classList.toggle("is-folded");
+      if (folded) mwFolded.add(key); else mwFolded.delete(key);
+      try { localStorage.setItem(MW_FOLD_STORAGE, JSON.stringify([...mwFolded])); } catch { /* private mode: just not remembered */ }
+      syncMwFolds();
+    });
+  }
+  mwFoldQuery.addEventListener("change", syncMwFolds);
+  syncMwFolds();
+
+  // Spacer under the My Week cards (see keepGuideTabsInPlace). Gives back
+  // whatever it can as you scroll up: it only ever has to cover the gap
+  // between the bottom of the screen and the bottom of the page.
+  function trimMwSpacer() {
+    const extra = mwSpacer.offsetHeight;
+    if (!extra) return;
+    const room = pageScroller.scrollHeight - pageScroller.clientHeight - pageScroller.scrollTop;
+    if (room > 0) mwSpacer.style.height = `${Math.max(0, extra - room)}px`;
+  }
+  pageScroller.addEventListener("scroll", trimMwSpacer, { passive: true });
+
+  // Switching Rooting Guide tabs can make the page shorter (a tab with
+  // fewer big games). Near the bottom of the page, and on phones the guide
+  // is the last card, the browser would then pull everything down under
+  // your finger. This puts the tabs back exactly where they were, adding
+  // room under the cards if the page has become too short for that.
+  function keepGuideTabsInPlace(el, topBefore) {
+    const drift = el.getBoundingClientRect().top - topBefore;
+    if (Math.abs(drift) >= 1) {
+      const target = pageScroller.scrollTop + drift;
+      const shortBy = target - (pageScroller.scrollHeight - pageScroller.clientHeight);
+      if (shortBy > 0) mwSpacer.style.height = `${mwSpacer.offsetHeight + Math.ceil(shortBy)}px`;
+      pageScroller.scrollTop = target;
+    }
+    trimMwSpacer(); // a longer tab may not need the extra room any more
   }
 
   // =========================
@@ -1506,9 +1599,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   // both conditional numbers per game; this just picks a side and ranks.
   guideTabs.forEach((btn) => {
     btn.onclick = () => {
+      if (btn.dataset.guideMode === rootingGuideMode) return;
       rootingGuideMode = btn.dataset.guideMode;
       guideTabs.forEach((b) => b.classList.toggle("active", b === btn));
+      const head = btn.closest(".rooting-guide-head");
+      const headTop = head.getBoundingClientRect().top;
       renderRootingGuide();
+      rootingGuideList.scrollTop = 0; // desktop: each tab starts at its biggest game, not mid-list
+      keepGuideTabsInPlace(head, headTop);
     };
   });
 

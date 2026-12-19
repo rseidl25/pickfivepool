@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=2">
 
   <link rel="stylesheet" href="../src/css/m3-tokens.css?v=16">
-  <link rel="stylesheet" href="../src/css/dashboard/dashboard.css?v=142">
+  <link rel="stylesheet" href="../src/css/dashboard/dashboard.css?v=143">
 </head>
 <body>
   <div id="page-loading-overlay" class="page-loading-overlay">
@@ -198,56 +198,79 @@
                 </div>
               </header>
 
+              <!-- In the single-column (phone) layout each card folds away:
+                   tap its header. The header's <button> is the real control
+                   (keyboard / screen readers); the chevron is decoration.
+                   On desktop the buttons are inert and look like plain titles. -->
               <div class="mw-cols">
                 <div class="mw-col mw-col-main">
-                  <section class="mw-card mw-picks">
+                  <section class="mw-card mw-picks" data-fold-key="picks">
                     <div class="mw-card-head">
-                      <h3>My Picks</h3>
+                      <h3><button type="button" class="mw-fold-btn" aria-controls="mw-fold-picks">My Picks</button></h3>
                       <span id="my-week-picks-total" class="mw-card-meta"></span>
+                      <span class="mw-fold-chev" aria-hidden="true"></span>
                     </div>
-                    <ul id="my-week-picks-list" class="mw-list"></ul>
+                    <div id="mw-fold-picks" class="mw-fold"><div class="mw-fold-inner">
+                      <ul id="my-week-picks-list" class="mw-list"></ul>
+                    </div></div>
                   </section>
 
                   <!-- Rooting Guide: every still-undecided game this week, who
                        to cheer for, and how much it moves you. -->
-                  <section class="mw-card rooting-guide">
+                  <section class="mw-card rooting-guide" data-fold-key="guide">
                     <div class="rooting-guide-head">
-                      <h3>Rooting Guide</h3>
+                      <h3><button type="button" class="mw-fold-btn" aria-controls="mw-fold-guide">Rooting Guide</button></h3>
                       <div class="guide-seg" role="tablist">
                         <button type="button" class="guide-seg-btn active" data-guide-mode="season">Season</button>
                         <button type="button" class="guide-seg-btn" data-guide-mode="week">This week</button>
                       </div>
+                      <span class="mw-fold-chev" aria-hidden="true"></span>
                     </div>
-                    <ul id="rooting-guide-list" class="rooting-guide-list"></ul>
+                    <div id="mw-fold-guide" class="mw-fold"><div class="mw-fold-inner">
+                      <ul id="rooting-guide-list" class="rooting-guide-list"></ul>
+                    </div></div>
                   </section>
                 </div>
 
                 <div class="mw-col mw-col-side">
-                  <section class="mw-card mw-heels">
+                  <section class="mw-card mw-heels" data-fold-key="heels">
                     <div class="mw-card-head">
-                      <h3>Players Close Behind</h3>
+                      <h3><button type="button" class="mw-fold-btn" aria-controls="mw-fold-heels">Players Close Behind</button></h3>
                       <span class="mw-card-meta">within 50 pts</span>
+                      <span class="mw-fold-chev" aria-hidden="true"></span>
                     </div>
-                    <ul id="my-week-on-your-heels" class="mw-list"></ul>
+                    <div id="mw-fold-heels" class="mw-fold"><div class="mw-fold-inner">
+                      <ul id="my-week-on-your-heels" class="mw-list"></ul>
+                    </div></div>
                   </section>
 
-                  <section class="mw-card mw-popular">
+                  <section class="mw-card mw-popular" data-fold-key="popular">
                     <div class="mw-card-head">
-                      <h3>Most Picked Teams</h3>
+                      <h3><button type="button" class="mw-fold-btn" aria-controls="mw-fold-popular">Most Picked Teams</button></h3>
                       <span id="mw-popular-meta" class="mw-card-meta"></span>
+                      <span class="mw-fold-chev" aria-hidden="true"></span>
                     </div>
-                    <ul id="my-week-most-picked" class="mw-list"></ul>
+                    <div id="mw-fold-popular" class="mw-fold"><div class="mw-fold-inner">
+                      <ul id="my-week-most-picked" class="mw-list"></ul>
+                    </div></div>
                   </section>
 
-                  <section class="mw-card mw-trend">
+                  <section class="mw-card mw-trend" data-fold-key="trend">
                     <div class="mw-card-head">
-                      <h3>Season Trend</h3>
+                      <h3><button type="button" class="mw-fold-btn" aria-controls="mw-fold-trend">Season Trend</button></h3>
+                      <span class="mw-fold-chev" aria-hidden="true"></span>
                     </div>
-                    <div id="my-week-trend-chart" class="my-week-trend-chart"></div>
+                    <div id="mw-fold-trend" class="mw-fold"><div class="mw-fold-inner">
+                      <div id="my-week-trend-chart" class="my-week-trend-chart"></div>
+                    </div></div>
                   </section>
                 </div>
               </div>
             </div>
+            <!-- Extra room under the cards, normally 0px tall. Switching
+                 Rooting Guide tabs grows it when the page would otherwise get
+                 too short to stay put; it shrinks back as you scroll up. -->
+            <div id="mw-scroll-spacer" aria-hidden="true"></div>
           </section>
 
           <!-- Picks -->
@@ -512,6 +535,6 @@
     </div>
   </div>
 
-  <script type="module" src="../src/js/dashboard/dashboard.js?v=103"></script>
+  <script type="module" src="../src/js/dashboard/dashboard.js?v=106"></script>
 </body>
 </html>

@@ -483,6 +483,12 @@ html, body { height: 100%; }
 .mw-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .mw-card h3 { margin: 0; font: var(--md-type-title-sm); font-weight: 700; color: var(--mw-card-fg); }
 .mw-card-meta { font: var(--md-type-label-md); color: var(--mw-card-muted); white-space: nowrap; }
+/* Fold controls: only live in the single-column layout (see the 900px
+   block). Elsewhere the header button looks and acts like a plain title. */
+.mw { --mw-fold-time: 250ms; }
+@media (prefers-reduced-motion: reduce) { .mw { --mw-fold-time: 0s; } }
+.mw-fold-btn { padding: 0; border: 0; background: none; font: inherit; color: inherit; letter-spacing: inherit; text-align: left; cursor: default; }
+.mw-fold-chev { display: none; }
 .mw-empty { padding: 6px 2px; font: var(--md-type-body-md); color: var(--mw-card-muted); }
 
 /* Shared list rows (picks, close behind, most picked) */
@@ -777,6 +783,71 @@ html, body { height: 100%; }
   .mw-popular { order: 3; }
   .mw-trend { order: 4; }
   .mw-cols .rooting-guide { order: 5; }
+
+  /* Foldable cards: tap a header to fold its card away (state is kept per
+     device, see dashboard.js). Nothing scrolls inside a card here: a scroll
+     box inside the scrolling page is fiddly on a phone, so every card is as
+     tall as its content and folding is how you shorten one. The fold
+     animates grid-template-rows 1fr -> 0fr, which works without knowing the
+     content's height. */
+  #my-week-on-your-heels,
+  .rooting-guide-list { max-height: none; overflow: visible; padding-right: 0; }
+  .mw-card-head,
+  .rooting-guide-head {
+    cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent;
+    transition: margin-bottom var(--mw-fold-time) var(--md-sys-motion-easing-standard);
+  }
+  .mw-card-head { justify-content: flex-start; }
+  .mw-card-head > h3,
+  .rooting-guide-head > h3 { margin-right: auto; }
+  .mw-fold-btn { cursor: pointer; }
+  .mw-fold-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; border-radius: 4px; }
+  /* Chevron: a bordered square turned 45deg points down; the whole thing
+     turns over (points up) while the card is open. */
+  .mw-fold-chev {
+    display: grid; place-items: center; align-self: center; flex: none;
+    width: 24px; height: 24px; margin-right: -4px; color: var(--mw-card-muted);
+    transform: rotate(180deg);
+    transition: transform var(--mw-fold-time) var(--md-sys-motion-easing-standard);
+  }
+  .mw-fold-chev::before {
+    content: ""; width: 7px; height: 7px;
+    border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .mw-fold {
+    display: grid; grid-template-rows: 1fr;
+    transition: grid-template-rows var(--mw-fold-time) var(--md-sys-motion-easing-standard);
+  }
+  .mw-fold-inner { min-height: 0; overflow: hidden; }
+  .mw-card.is-folded .mw-fold { grid-template-rows: 0fr; }
+  .mw-card.is-folded .mw-card-head,
+  .mw-card.is-folded .rooting-guide-head { margin-bottom: 0; }
+  .mw-card.is-folded .mw-fold-chev { transform: none; }
+
+  /* Rooting Guide: Season / This week gets its own full-width row under the
+     title (roomier to tap, and no fight with the chevron for space), and
+     folds away with the card. Visibility flips at the end of a fold and the
+     start of an unfold, so hidden buttons can't take keyboard focus. */
+  .rooting-guide-head { row-gap: 0; }
+  .rooting-guide-head .guide-seg {
+    order: 3; flex: 1 0 100%; box-sizing: border-box; margin-top: 10px; max-height: 40px; overflow: hidden;
+    transition: max-height var(--mw-fold-time) var(--md-sys-motion-easing-standard),
+                margin-top var(--mw-fold-time) var(--md-sys-motion-easing-standard),
+                padding var(--mw-fold-time) var(--md-sys-motion-easing-standard),
+                opacity var(--mw-fold-time) var(--md-sys-motion-easing-standard),
+                visibility 0s;
+  }
+  .rooting-guide-head .guide-seg-btn { flex: 1; height: 32px; }
+  .rooting-guide-head .guide-seg-btn:focus-visible { outline-offset: -2px; } /* the row clips anything outside it */
+  .rooting-guide.is-folded .guide-seg {
+    max-height: 0; margin-top: 0; padding-block: 0; opacity: 0; visibility: hidden;
+    transition: max-height var(--mw-fold-time) var(--md-sys-motion-easing-standard),
+                margin-top var(--mw-fold-time) var(--md-sys-motion-easing-standard),
+                padding var(--mw-fold-time) var(--md-sys-motion-easing-standard),
+                opacity var(--mw-fold-time) var(--md-sys-motion-easing-standard),
+                visibility 0s var(--mw-fold-time);
+  }
 }
 /* Phones: the BONUS chip would squeeze the bonus pick's team name, so it
    shrinks to a gold star (the row's gold edge still marks it). */
