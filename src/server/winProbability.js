@@ -209,7 +209,13 @@ function buildGameStates(game, homeWinProb, homeMode, awayMode) {
 // the share in which they finish in a top-3 (competition-ranked, ties share
 // a rank) position — both computed from the same single pass over every
 // combination rather than running the enumeration twice.
-function enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid) {
+//
+// Rooting guide: the same pass also records, per undecided game, the
+// probability-weighted win chance and expected SEASON leaderboard position
+// (priorOverall[uid] + this week's total, competition-ranked) split by which
+// side won that game — so "how much does this game matter to me, and who do
+// I want to win it" falls out of the existing enumeration with no extra runs.
+function enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid, priorOverall = null) {
   const undecidedGames = gamesForWeek.filter((g) => !isGameDecided(g));
   const undecidedGameIndex = new Map(undecidedGames.map((g, i) => [g, i]));
   const homeWinProbs = undecidedGames.map(scoreDiffToWinProb);
@@ -222,8 +228,18 @@ function enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid) {
   }
 
   if (players.length === 0) {
-    return { callerWinProbability: 0, callerTop3Probability: 0, totalOutcomes: 1 << undecidedGames.length, winningOutcomes: 0 };
+    return { callerWinProbability: 0, callerTop3Probability: 0, totalOutcomes: 1 << undecidedGames.length, winningOutcomes: 0, rootingGuide: null };
   }
+  const callerPlaying = players.some((p) => p.uid === callerUid);
+  const trackGuide = priorOverall != null && callerPlaying;
+  const prior = players.map((p) => priorOverall?.[p.uid] ?? 0);
+  // Per undecided game i: P(home won), P(caller wins week AND home won),
+  // E[caller's season rank * 1{home won}] — plus the unconditional totals.
+  const pHome = new Array(undecidedGames.length).fill(0);
+  const pWinAndHome = new Array(undecidedGames.length).fill(0);
+  const eRankAndHome = new Array(undecidedGames.length).fill(0);
+  let eRank = 0;
+  const distinctHigherOverall = [];
 
   // Bucket only the *caller's own* live bonus pick, not everyone's — an
   // earlier version bucketed every player's bonus game and measured ~4s for
@@ -316,9 +332,51 @@ function enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid) {
     if (callerRank <= 3) {
       callerTop3Probability += comboProbability;
     }
+
+    if (trackGuide) {
+      let callerOverall = 0;
+      for (let idx = 0; idx < players.length; idx++) {
+        if (players[idx].uid === callerUid) callerOverall = prior[idx] + allTotals[idx];
+      }
+      distinctHigherOverall.length = 0;
+      for (let idx = 0; idx < players.length; idx++) {
+        const t = prior[idx] + allTotals[idx];
+        if (t > callerOverall && !distinctHigherOverall.includes(t)) distinctHigherOverall.push(t);
+      }
+      const overallRank = distinctHigherOverall.length + 1;
+      eRank += comboProbability * overallRank;
+      for (let i = 0; i < undecidedGames.length; i++) {
+        if (!resolvedHomeWon[i]) continue;
+        pHome[i] += comboProbability;
+        eRankAndHome[i] += comboProbability * overallRank;
+        if (callerRank === 1) pWinAndHome[i] += comboProbability;
+      }
+    }
   }
 
-  return { callerWinProbability, callerTop3Probability, totalOutcomes, winningOutcomes };
+  let rootingGuide = null;
+  if (trackGuide) {
+    rootingGuide = undecidedGames.map((game, i) => {
+      // Conditional = P(X and side won) / P(side won); the away-side share is
+      // the unconditional total minus the home-side share.
+      const pH = pHome[i];
+      const pA = 1 - pH;
+      const hasH = pH > 1e-12;
+      const hasA = pA > 1e-12;
+      return {
+        homeTeam: game.homeTeam,
+        awayTeam: game.awayTeam,
+        status: game.status,
+        homeWinProb: pH,
+        winIfHome: hasH ? pWinAndHome[i] / pH : null,
+        winIfAway: hasA ? (callerWinProbability - pWinAndHome[i]) / pA : null,
+        rankIfHome: hasH ? eRankAndHome[i] / pH : null,
+        rankIfAway: hasA ? (eRank - eRankAndHome[i]) / pA : null,
+      };
+    });
+  }
+
+  return { callerWinProbability, callerTop3Probability, totalOutcomes, winningOutcomes, rootingGuide, expectedRank: trackGuide ? eRank : null };
 }
 
 // A plain Math.round(x*100) reads "0%" identically whether a player is
@@ -347,11 +405,15 @@ function formatChancePct(probability) {
  * so top3ChancePct is shown alongside it as a steadier, still-honest read
  * on how someone's actually doing.
  */
-export function simulateWeekChances(leagueSeasonPicks, gamesForWeek, week, callerUid) {
-  const { callerWinProbability, callerTop3Probability } = enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid);
+export function simulateWeekChances(leagueSeasonPicks, gamesForWeek, week, callerUid, priorOverall = null) {
+  const { callerWinProbability, callerTop3Probability, rootingGuide, expectedRank } =
+    enumerateOutcomes(leagueSeasonPicks, gamesForWeek, week, callerUid, priorOverall);
   return {
     winChancePct: formatChancePct(callerWinProbability),
     top3ChancePct: formatChancePct(callerTop3Probability),
+    winProbability: callerWinProbability,
+    expectedRank,
+    rootingGuide,
   };
 }
 

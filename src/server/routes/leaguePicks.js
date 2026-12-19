@@ -223,7 +223,38 @@ router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
     }
   }
 
-  const { winChancePct, top3ChancePct } = simulateWeekChances(submittedSeasonPicks(league), gamesForWeek, weekKey, req.uid);
+  // Season points from every OTHER week (this week's total is added back in
+  // per simulated outcome), so the rooting guide can rank on the overall
+  // leaderboard, not just this week's.
+  const submittedPicks = submittedSeasonPicks(league);
+  const allScores = computeScores(submittedPicks, getGames());
+  const priorOverall = {};
+  for (const [uid, data] of Object.entries(allScores)) {
+    priorOverall[uid] = data.overall - (data.weeks[weekKey]?.total ?? 0);
+  }
+  const { winChancePct, top3ChancePct, winProbability, expectedRank, rootingGuide } =
+    simulateWeekChances(submittedPicks, gamesForWeek, weekKey, req.uid, priorOverall);
+
+  // Context for each guide row: how many OTHER players picked each side.
+  const othersPicked = {};
+  for (const [uid, weeksMap] of submittedPicks.entries()) {
+    if (uid === req.uid) continue;
+    for (const pick of weeksMap.get(weekKey)?.teamsPicked || []) {
+      othersPicked[pick.team] = (othersPicked[pick.team] || 0) + 1;
+    }
+  }
+  const myTeams = new Set((myWeekData?.teamsPicked || []).map((p) => p.team));
+  const guide = rootingGuide && {
+    winProbability,
+    expectedRank,
+    games: rootingGuide.map((g) => ({
+      ...g,
+      homeOthers: othersPicked[g.homeTeam] || 0,
+      awayOthers: othersPicked[g.awayTeam] || 0,
+      mine: myTeams.has(g.homeTeam) ? g.homeTeam : myTeams.has(g.awayTeam) ? g.awayTeam : null,
+      myBonus: bonusPick && (g.homeTeam === bonusPick || g.awayTeam === bonusPick),
+    })),
+  };
 
   // How many players (league-wide) picked each team this week, for the top-5
   // "Most Picked Teams" list. Gated the same way as everywhere else that
@@ -258,6 +289,7 @@ router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
     mostPickedTeams,
     winChancePct,
     top3ChancePct,
+    rootingGuide: guide,
   });
 });
 

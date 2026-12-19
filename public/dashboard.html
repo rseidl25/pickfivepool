@@ -14,7 +14,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=2">
 
   <link rel="stylesheet" href="../src/css/m3-tokens.css?v=16">
-  <link rel="stylesheet" href="../src/css/dashboard/dashboard.css?v=112">
+  <link rel="stylesheet" href="../src/css/dashboard/dashboard.css?v=142">
 </head>
 <body>
   <div id="page-loading-overlay" class="page-loading-overlay">
@@ -147,50 +147,104 @@
 
           <!-- Leaderboard -->
           <section id="leaderboard-section" class="tab-section">
-            <h2 id="leaderboard-title" class="section-title">OVERALL LEADERBOARD</h2>
-            <div id="leaderboard-podium" class="leaderboard-podium"></div>
-            <table class="leaderboard-table">
-              <thead><tr><th>Pos</th><th>Player</th><th>Points</th></tr></thead>
-              <tbody id="leaderboard-list"></tbody>
-            </table>
+            <div class="lb">
+              <header class="lb-head">
+                <div class="lb-head-text">
+                  <span id="lb-status" class="lb-status"></span>
+                  <h2 id="leaderboard-title" class="lb-title">Overall Leaderboard</h2>
+                </div>
+                <button id="lb-me" class="lb-me" type="button" hidden></button>
+              </header>
+              <div class="lb-body">
+                <div id="leaderboard-podium" class="lb-podium"></div>
+                <section class="lb-card">
+                  <div class="lb-card-head">
+                    <h3>Standings</h3>
+                    <span id="lb-list-meta" class="lb-card-meta"></span>
+                  </div>
+                  <ul id="leaderboard-list" class="lb-list"></ul>
+                </section>
+              </div>
+            </div>
           </section>
 
           <!-- My Week / Dashboard -->
           <section id="my-week-section" class="tab-section hidden">
             <h2 id="my-week-title" class="section-title">MY WEEK #</h2>
-            <div class="my-week-grid">
-              <div class="m3-card m3-card-elevated my-week-col my-week-profile">
-                <img id="my-week-profile-pic" src="icons/default_avatar.png" alt="Your profile picture" class="my-week-avatar">
-                <div id="my-week-name" class="my-week-name">Name</div>
-                <div id="my-week-total-points" class="my-week-total-points">-- pts</div>
-                <div class="my-week-stats-row">
-                  <div id="my-week-overall-pos" class="my-week-overall-pos-box"></div>
-                  <div id="my-week-win-chance" class="my-week-win-chance-box"></div>
+            <!-- My Week (refresh): a full-width hero (who you are + the four
+                 numbers that matter this week), then two columns — what's
+                 yours this week on the left (picks, rooting guide), the
+                 league around you on the right (close behind, most picked,
+                 season trend). Single column on mobile, with the Rooting
+                 Guide moved to the end (see .mw-* in dashboard.css). -->
+            <div class="mw">
+              <header class="mw-hero">
+                <div class="mw-id">
+                  <img id="my-week-profile-pic" src="icons/default_avatar.png" alt="" class="mw-avatar">
+                  <div class="mw-id-text">
+                    <span id="mw-week-label" class="mw-eyebrow">This week</span>
+                    <div id="my-week-name" class="mw-name">Name</div>
+                    <div id="my-week-total-points" class="mw-id-sub">-- pts this season</div>
+                  </div>
                 </div>
-              </div>
+                <div class="mw-kpis">
+                  <div class="mw-kpi">
+                    <span class="mw-kpi-label">This week</span>
+                    <span id="mw-week-points" class="mw-kpi-value">--</span>
+                    <span class="mw-kpi-sub">points so far</span>
+                  </div>
+                  <div id="my-week-overall-pos" class="mw-kpi"></div>
+                  <div id="my-week-win-chance" class="mw-kpi-group"></div>
+                </div>
+              </header>
 
-              <div class="my-week-picks-col">
-                <div class="m3-card m3-card-elevated my-week-col">
-                  <h3>My Picks</h3>
-                  <ul id="my-week-picks-list" class="pick-list"></ul>
-                  <div id="my-week-picks-total" class="pick-box-total"></div>
+              <div class="mw-cols">
+                <div class="mw-col mw-col-main">
+                  <section class="mw-card mw-picks">
+                    <div class="mw-card-head">
+                      <h3>My Picks</h3>
+                      <span id="my-week-picks-total" class="mw-card-meta"></span>
+                    </div>
+                    <ul id="my-week-picks-list" class="mw-list"></ul>
+                  </section>
+
+                  <!-- Rooting Guide: every still-undecided game this week, who
+                       to cheer for, and how much it moves you. -->
+                  <section class="mw-card rooting-guide">
+                    <div class="rooting-guide-head">
+                      <h3>Rooting Guide</h3>
+                      <div class="guide-seg" role="tablist">
+                        <button type="button" class="guide-seg-btn active" data-guide-mode="season">Season</button>
+                        <button type="button" class="guide-seg-btn" data-guide-mode="week">This week</button>
+                      </div>
+                    </div>
+                    <ul id="rooting-guide-list" class="rooting-guide-list"></ul>
+                  </section>
                 </div>
 
-                <div class="m3-card m3-card-elevated my-week-col">
-                  <h3>Players Close Behind</h3>
-                  <ul id="my-week-on-your-heels" class="pick-list"></ul>
-                </div>
-              </div>
+                <div class="mw-col mw-col-side">
+                  <section class="mw-card mw-heels">
+                    <div class="mw-card-head">
+                      <h3>Players Close Behind</h3>
+                      <span class="mw-card-meta">within 50 pts</span>
+                    </div>
+                    <ul id="my-week-on-your-heels" class="mw-list"></ul>
+                  </section>
 
-              <div class="my-week-picked-col">
-                <div class="m3-card m3-card-elevated my-week-col">
-                  <h3>Most Picked Teams</h3>
-                  <ul id="my-week-most-picked" class="pick-list"></ul>
-                </div>
+                  <section class="mw-card mw-popular">
+                    <div class="mw-card-head">
+                      <h3>Most Picked Teams</h3>
+                      <span id="mw-popular-meta" class="mw-card-meta"></span>
+                    </div>
+                    <ul id="my-week-most-picked" class="mw-list"></ul>
+                  </section>
 
-                <div class="m3-card m3-card-elevated my-week-col">
-                  <h3>Season Trend</h3>
-                  <div id="my-week-trend-chart" class="my-week-trend-chart"></div>
+                  <section class="mw-card mw-trend">
+                    <div class="mw-card-head">
+                      <h3>Season Trend</h3>
+                    </div>
+                    <div id="my-week-trend-chart" class="my-week-trend-chart"></div>
+                  </section>
                 </div>
               </div>
             </div>
@@ -458,6 +512,6 @@
     </div>
   </div>
 
-  <script type="module" src="../src/js/dashboard/dashboard.js?v=87"></script>
+  <script type="module" src="../src/js/dashboard/dashboard.js?v=103"></script>
 </body>
 </html>

@@ -9,7 +9,6 @@ import { showToast } from "../util/toast.js";
 import { initPhotoPicker } from "../util/photo-picker.js";
 import { openLightbox } from "../util/lightbox.js";
 import { attemptAuthStallRecovery, clearAuthStallRecoveryFlag } from "../util/auth-recovery.js";
-import { shrinkFontToFit } from "../util/fit-text.js";
 
 const auth = getAuth(app);
 const DEFAULT_AVATAR = "/icons/default_avatar.png";
@@ -24,6 +23,11 @@ const HOF_ICON_TROPHY = `<svg viewBox="0 0 512 512" aria-hidden="true"><g fill="
   <path d="M188 350h136l12 38H176z"/>
   <rect x="160" y="388" width="192" height="38" rx="9"/>
 </g></svg>`;
+
+// For user-typed text (player names) dropped into innerHTML templates.
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+}
 
 function ordinal(n) {
   const mod100 = n % 100;
@@ -296,9 +300,20 @@ document.addEventListener("DOMContentLoaded", async () => {
   const myWeekMostPicked = document.getElementById("my-week-most-picked");
   const myWeekOnYourHeels = document.getElementById("my-week-on-your-heels");
   const myWeekTrendChart = document.getElementById("my-week-trend-chart");
+  const mwWeekLabel = document.getElementById("mw-week-label");
+  const mwWeekPoints = document.getElementById("mw-week-points");
+  const mwPopularMeta = document.getElementById("mw-popular-meta");
+  const rootingGuideList = document.getElementById("rooting-guide-list");
+  const guideTabs = document.querySelectorAll("[data-guide-mode]");
+  let rootingGuideMode = "season";
+  let lastRootingGuide = null;
 
   const leaderboardPodium = document.getElementById("leaderboard-podium");
   const leaderboardList = document.getElementById("leaderboard-list");
+  const lbStatus = document.getElementById("lb-status");
+  const lbMe = document.getElementById("lb-me");
+  const lbListMeta = document.getElementById("lb-list-meta");
+  let lbRenderToken = 0;
 
   const settingsModal = document.getElementById("settings-modal");
   const settingsTitle = document.getElementById("settings-title");
@@ -816,10 +831,13 @@ document.addEventListener("DOMContentLoaded", async () => {
           title: "Highest Scoring Week",
           lines: hofLines(s.highestScoringWeek, (p, best) => ({ name: p.name, sub: p.week.replace("week", "Week "), chip: `${best} pts` })),
         }),
-        hofCard({
+        // A 1-week "streak" is just a single win — only show the award for a
+        // real streak (2+ weeks in a row). Filtered here rather than on the
+        // server so it also applies to seasons already cached on disk.
+        (s.longestWinStreak?.best ?? 0) >= 2 ? hofCard({
           title: "Longest Win Streak",
-          lines: hofLines(s.longestWinStreak, (p, best) => ({ name: p.name, chip: `${best} week${best === 1 ? "" : "s"}` })),
-        }),
+          lines: hofLines(s.longestWinStreak, (p, best) => ({ name: p.name, chip: `${best} weeks` })),
+        }) : "",
         hofCard({
           title: "Most Weeks Won",
           lines: hofLines(s.mostWeeksWon, (p, best) => ({ name: p.name, chip: `${best} week${best === 1 ? "" : "s"}` })),
@@ -923,7 +941,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!currentLeagueId) {
       if (tab === "leaderboard") {
         leaderboardPodium.innerHTML = "";
-        leaderboardList.innerHTML = `<tr><td colspan="3">No league selected — create or join one from the Leagues screen.</td></tr>`;
+        leaderboardList.innerHTML = `<li class="lb-empty">No league selected — create or join one from the Leagues screen.</li>`;
+        lbStatus.textContent = "";
+        lbListMeta.textContent = "";
+        lbMe.hidden = true;
       }
       if (tab === "picks") {
         weeklyGrid.innerHTML = `<p>No league selected — create or join one from the Leagues screen.</p>`;
@@ -934,7 +955,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         myWeekMostPicked.innerHTML = "";
         myWeekOnYourHeels.innerHTML = "";
         myWeekTrendChart.innerHTML = "";
-        myWeekWinChance.innerHTML = `<span class="my-week-win-chance-label">No league selected</span>`;
+        myWeekWinChance.innerHTML = `<div class="mw-kpi"><span class="mw-kpi-sub">No league selected</span></div>`;
       }
       if (tab === "message-board") {
         postsList.innerHTML = "<li class='no-posts'>No league selected — create or join one from the Leagues screen.</li>";
@@ -1057,7 +1078,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   function updateTitles() {
     if (currentTab === "leaderboard") {
-      leaderboardTitle.textContent = currentWeek === null ? "OVERALL LEADERBOARD" : `WEEK ${currentWeek} LEADERBOARD`;
+      leaderboardTitle.textContent = currentWeek === null ? "Overall Leaderboard" : `Week ${currentWeek} Leaderboard`;
     } else if (currentTab === "picks") {
       picksTitle.textContent = `WEEK ${currentWeek} PICKS`;
     } else if (currentTab === "my-week") {
@@ -1073,146 +1094,243 @@ document.addEventListener("DOMContentLoaded", async () => {
   // =========================
   // Leaderboard
   // =========================
+  // Header status line, top-3 podium cards (2nd | 1st | 3rd, ties share a
+  // card), then everyone else as standings rows. Overall view also shows how
+  // each player moved in the most recent week anyone scored in.
   async function loadLeaderboard() {
-    leaderboardPodium.innerHTML = "";
-    leaderboardList.innerHTML = "";
-
-    let anyGameCompleted = false;
+    // A quick Overall -> Week 14 click starts two loads; the older one bails
+    // after its await instead of appending its rows on top of the newer one's.
+    const token = ++lbRenderToken;
+    let gamesData = [];
     try {
-      const gamesData = await fetchGames();
-      const relevantWeeks = currentWeek === null ? gamesData : gamesData.filter((g) => g.week === currentWeek);
-      anyGameCompleted = relevantWeeks.some((g) => (g.games || []).some((game) => game.status === "Completed"));
+      gamesData = await fetchGames();
     } catch (err) {
       console.error("Error loading games for leaderboard:", err);
     }
+    if (token !== lbRenderToken) return;
 
-    const players = Object.entries(scoresData).map(([uid, player]) => {
-      const score = currentWeek === null ? player.overall_score : player.weeks?.[`week${currentWeek}`]?.total ?? 0;
-      return { uid, name: player.name, score, photoURL: player.photoURL || DEFAULT_AVATAR };
-    });
+    leaderboardPodium.innerHTML = "";
+    leaderboardList.innerHTML = "";
+    leaderboardList.classList.remove("has-move");
+    lbMe.hidden = true;
 
+    const myUid = auth.currentUser?.uid;
+    const weekGames = (n) => gamesData.find((w) => w.week === n)?.games || [];
+    const weekTotal = (uid, n) => scoresData[uid]?.weeks?.[`week${n}`]?.total ?? 0;
+    const weekState = (n) => {
+      const games = weekGames(n);
+      if (games.length && games.every((g) => g.status === "Completed")) return "final";
+      if (games.some((g) => g.status === "Completed" || g.status === "In Progress")) return "live";
+      return "upcoming";
+    };
+
+    // Status line above the title: where the season / this week stands.
+    const playedWeeks = gamesData.map((w) => w.week).filter((n) => weekState(n) !== "upcoming");
+    const lastPlayed = playedWeeks.length ? Math.max(...playedWeeks) : null;
+    const state = currentWeek === null ? (lastPlayed === null ? "upcoming" : weekState(lastPlayed)) : weekState(currentWeek);
+    lbStatus.className = `lb-status is-${state}`;
+    lbStatus.textContent = currentWeek === null
+      ? (lastPlayed === null ? "Season not started" : state === "final" ? `Through Week ${lastPlayed}` : `Week ${lastPlayed} in progress`)
+      : { final: "Final", live: "In progress", upcoming: "Not started" }[state];
+
+    const players = Object.entries(scoresData).map(([uid, p]) => ({
+      uid,
+      name: p.name,
+      photoURL: p.photoURL || DEFAULT_AVATAR,
+      score: currentWeek === null ? (p.overall_score ?? 0) : weekTotal(uid, currentWeek),
+    }));
     players.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.name.localeCompare(b.name)));
+    lbListMeta.textContent = `${players.length} player${players.length === 1 ? "" : "s"}`;
 
-    if (!anyGameCompleted) {
-      // Nobody's actually played yet, so a "1st place" tie across the
-      // whole league at 0 points doesn't mean anything — skip the podium
-      // and list everyone with no position instead of implying a ranking
-      // that hasn't happened.
-      players.forEach((player) => {
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td>-</td>
-          <td class="leaderboard-player-cell">
-            <img src="${player.photoURL}" alt="${player.name}" class="leaderboard-mini-pic">
-            <span>${player.name}</span>
-          </td>
-          <td>${player.score}</td>
-        `;
-        leaderboardList.appendChild(tr);
-      });
+    // Competition ranking (1, 2, 2, 4) over a list already sorted high-to-low.
+    const rankBy = (list, key) => {
+      const out = new Map();
+      let rank = 0, prev = null;
+      list.forEach((x, i) => { if (x[key] !== prev) rank = i + 1; prev = x[key]; out.set(x.uid, rank); });
+      return out;
+    };
+
+    let moveWeek = null;
+    function standingsRow(p, { tied = false, back = 0, move = null } = {}) {
+      const li = document.createElement("li");
+      li.className = `lb-row${p.uid === myUid ? " is-me" : ""}`;
+      li.dataset.uid = p.uid;
+      const rankHtml = p.rank == null ? "&ndash;" : `${tied ? `<span class="lb-tie">T</span>` : ""}${p.rank}`;
+      let moveHtml = "";
+      if (move !== null) {
+        moveHtml = move > 0 ? `<span class="lb-move up" title="Up ${move} in Week ${moveWeek}">&#9650;${move}</span>`
+          : move < 0 ? `<span class="lb-move down" title="Down ${-move} in Week ${moveWeek}">&#9660;${-move}</span>`
+          : `<span class="lb-move flat" title="No change in Week ${moveWeek}">&ndash;</span>`;
+      }
+      li.innerHTML = `
+        <span class="lb-pos"><span class="lb-rank">${rankHtml}</span>${moveHtml}</span>
+        ${avatarImg(p.photoURL, "lb-avatar leaderboard-mini-pic", p.name)}
+        <span class="lb-row-main">
+          <span class="lb-row-title"><span class="lb-name">${esc(p.name)}</span>${p.uid === myUid ? `<span class="lb-you">You</span>` : ""}</span>
+          ${back > 0 ? `<span class="lb-sub">${back} pts back</span>` : ""}
+        </span>
+        <span class="lb-pts">${p.score}<span>pts</span></span>`;
+      return li;
+    }
+
+    const topScore = players[0]?.score ?? 0;
+    const anyGameCompleted = (currentWeek === null ? gamesData.flatMap((w) => w.games || []) : weekGames(currentWeek))
+      .some((g) => g.status === "Completed");
+    if (!anyGameCompleted || topScore === 0) {
+      // Nothing to rank yet (no game final, or nobody has a point): no
+      // podium and no positions — a league-wide "tie for 1st" at 0 points
+      // would imply a ranking that hasn't happened.
+      players.forEach((p) => leaderboardList.appendChild(standingsRow(p)));
       return;
     }
 
-    let currentRank = 0, prevScore = null, playersSeen = 0;
-    const ranked = players.map((player) => {
-      playersSeen++;
-      if (player.score !== prevScore) currentRank = playersSeen;
-      prevScore = player.score;
-      return { ...player, rank: currentRank };
-    });
+    const rankOf = rankBy(players, "score");
+    const ranked = players.map((p) => ({ ...p, rank: rankOf.get(p.uid) }));
+    const tiedCount = ranked.reduce((m, p) => m.set(p.rank, (m.get(p.rank) || 0) + 1), new Map());
 
-    function buildPodiumRow(rank, tiedPlayers) {
-      const row = document.createElement("div");
-      // Past 3 tied players the pill's full stadium radius stretches into a
-      // blobby oval around the wrapped rows — switch to a rounded-rect
-      // shape and cap+scroll instead of letting it grow indefinitely.
-      const crowded = tiedPlayers.length > 3 ? " podium-row-crowded" : "";
-      row.className = `podium-row podium-rank-${rank}${crowded}`;
-      row.innerHTML = `
-        <span class="podium-rank-num">${rank}</span>
-        <div class="podium-players">
-          ${tiedPlayers.map((player) => `
-            <div class="podium-player">
-              <img src="${player.photoURL}" alt="${player.name}" class="podium-avatar">
-              <div class="podium-info">
-                <span class="podium-name">${player.name}</span>
-                <span class="podium-score">${player.score} pts</span>
-              </div>
-            </div>`).join("")}
+    // Movement (Overall only): rank now vs. before the latest week anyone
+    // scored in, i.e. how that week moved each player. Not for Week 1
+    // (everyone was level at 0 before it, so it's no movement at all).
+    let prevRank = null;
+    if (currentWeek === null) {
+      for (let n = 18; n >= 2 && moveWeek === null; n--) {
+        if (players.some((p) => weekTotal(p.uid, n) > 0)) moveWeek = n;
+      }
+      if (moveWeek !== null) {
+        const before = players.map((p) => ({ uid: p.uid, s: p.score - weekTotal(p.uid, moveWeek) })).sort((a, b) => b.s - a.s);
+        prevRank = rankBy(before, "s");
+        leaderboardList.classList.add("has-move");
+      }
+    }
+
+    // Podium: 1st on top, then 2nd and 3rd side by side beneath it — always
+    // in rank order, so a missing rank (a tie for 1st means no 2nd) just
+    // leaves 1st, then 3rd. A tie shows every tied player as their own tile
+    // (no "+N more"). A 0-pt player never makes the podium, even if 0 is
+    // somehow top-3.
+    const nextBelowTop = ranked.find((p) => p.score < topScore)?.score;
+    function podiumCard({ rank, group }) {
+      const score = group[0].score;
+      if (group.length === 1) {
+        const p = group[0];
+        const sub = rank === 1
+          ? (nextBelowTop !== undefined ? `Leads by ${topScore - nextBelowTop}` : "")
+          : `${topScore - score} back`;
+        return `
+          <div class="lb-pod lb-pod-${rank}${p.uid === myUid ? " is-me" : ""}" data-uid="${p.uid}">
+            <div class="lb-pod-avatar-wrap">
+              ${avatarImg(p.photoURL, "lb-pod-avatar podium-avatar", p.name)}
+              <span class="lb-medal">${rank}</span>
+            </div>
+            <div class="lb-pod-info">
+              <span class="lb-pod-name">${esc(p.name)}</span>
+              <span class="lb-pod-pts">${score}<span>pts</span></span>
+              ${sub ? `<span class="lb-pod-sub">${sub}</span>` : ""}
+            </div>
+          </div>`;
+      }
+      const sub = rank === 1 ? `${group.length}-way tie for 1st` : `${group.length}-way tie &middot; ${topScore - score} back`;
+      return `
+        <div class="lb-pod lb-pod-${rank} is-tied">
+          <div class="lb-pod-score">
+            <span class="lb-medal">${rank}</span>
+            <span class="lb-pod-pts">${score}<span>pts</span></span>
+          </div>
+          <span class="lb-pod-sub">${sub}</span>
+          <ul class="lb-chips">
+            ${group.map((p) => `
+              <li class="lb-chip${p.uid === myUid ? " is-me" : ""}" data-uid="${p.uid}">
+                ${avatarImg(p.photoURL, "lb-chip-avatar podium-avatar", p.name)}
+                <span class="lb-chip-name">${esc(p.name)}</span>
+              </li>`).join("")}
+          </ul>
         </div>`;
-      return row;
+    }
+    const podiumGroups = [1, 2, 3]
+      .map((rank) => ({ rank, group: ranked.filter((p) => p.rank === rank && p.score > 0) }))
+      .filter((g) => g.group.length);
+    if (podiumGroups.length) {
+      leaderboardPodium.insertAdjacentHTML("beforeend", podiumCard(podiumGroups[0]));
+      if (podiumGroups.length > 1) {
+        leaderboardPodium.insertAdjacentHTML("beforeend", `<div class="lb-pod-row">${podiumGroups.slice(1).map(podiumCard).join("")}</div>`);
+      }
     }
 
-    // Classic podium shape: 1st spans the full width on its own row; 2nd
-    // and 3rd share a row side by side underneath. Either can be missing
-    // (a tie for 1st skips rank 2 entirely, e.g.) — each row only renders
-    // if it has a rank to show.
-    // A 0-pt player never belongs on the podium, even if 0 happens to be
-    // the best (or tied-best) score in the league right now — a "1st place"
-    // trophy for zero points reads as an actual accomplishment it isn't.
-    // They fall through to the plain list below instead, same as anyone
-    // ranked below 3rd.
-    const rank1Players = ranked.filter((p) => p.rank === 1 && p.score > 0);
-    if (rank1Players.length) {
-      const topRow = document.createElement("div");
-      topRow.className = "podium-top-row";
-      topRow.appendChild(buildPodiumRow(1, rank1Players));
-      leaderboardPodium.appendChild(topRow);
+    ranked
+      .filter((p) => p.rank > 3 || p.score === 0)
+      .forEach((p) => leaderboardList.appendChild(standingsRow(p, {
+        tied: tiedCount.get(p.rank) > 1,
+        back: topScore - p.score,
+        move: prevRank ? prevRank.get(p.uid) - p.rank : null,
+      })));
+
+    // "You" shortcut in the header: your place at a glance, tap to jump there.
+    const me = ranked.find((p) => p.uid === myUid);
+    if (me) {
+      lbMe.innerHTML = `
+        ${avatarImg(me.photoURL, "lb-me-avatar")}
+        <span class="lb-me-rank">${tiedCount.get(me.rank) > 1 ? "T-" : ""}${ordinal(me.rank)}</span>
+        <span class="lb-me-pts">${me.score} pts</span>`;
+      lbMe.title = "Jump to your spot";
+      lbMe.hidden = false;
     }
-
-    const rank2Players = ranked.filter((p) => p.rank === 2 && p.score > 0);
-    const rank3Players = ranked.filter((p) => p.rank === 3 && p.score > 0);
-    if (rank2Players.length || rank3Players.length) {
-      const bottomRow = document.createElement("div");
-      bottomRow.className = "podium-bottom-row";
-      if (rank2Players.length) bottomRow.appendChild(buildPodiumRow(2, rank2Players));
-      if (rank3Players.length) bottomRow.appendChild(buildPodiumRow(3, rank3Players));
-      leaderboardPodium.appendChild(bottomRow);
-    }
-
-    const rest = ranked.filter((p) => p.rank > 3 || p.score === 0);
-    rest.forEach((player) => {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td>${player.rank}</td>
-        <td class="leaderboard-player-cell">
-          <img src="${player.photoURL}" alt="${player.name}" class="leaderboard-mini-pic">
-          <span>${player.name}</span>
-        </td>
-        <td>${player.score}</td>
-      `;
-      leaderboardList.appendChild(tr);
-    });
-
-    fitPodiumNames();
   }
 
-  // Desktop only ("keep mobile as is") — starts each podium name at its big
-  // CSS-defined size (see the min-width:841px block in dashboard.css) and
-  // shrinks only that specific name down as far as it individually needs to
-  // avoid overflowing its pill, so a short name stays huge and only a long
-  // one gives up size. Always resets first: without that, resizing a window
-  // from desktop down to mobile would leave a previous run's shrunk inline
-  // font-size stuck on top of mobile's own (smaller, fixed) CSS size.
-  const PODIUM_NAME_MIN_FONT_PX = 14;
-  function fitPodiumNames() {
-    const names = document.querySelectorAll(".podium-name");
-    names.forEach((label) => { label.style.fontSize = ""; });
-    if (window.innerWidth <= 840) return;
-    names.forEach((label) => shrinkFontToFit(label, PODIUM_NAME_MIN_FONT_PX));
-  }
+  lbMe.addEventListener("click", () => {
+    const uid = auth.currentUser?.uid;
+    const el = document.querySelector(`#leaderboard-section [data-uid="${uid}"]`); // a row, tied-player tile, or solo podium card
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.remove("lb-flash");
+    void el.offsetWidth; // restart the highlight animation on repeat taps
+    el.classList.add("lb-flash");
+  });
 
   // =========================
   // My Week
   // =========================
+  // ---- My Week render helpers ----
+  // Avatar that falls back to the default silhouette if the photo can't
+  // load (e.g. an upload that only exists on the production Pi), instead
+  // of the browser's broken-image icon + alt text.
+  function avatarImg(url, cls, alt = "") {
+    return `<img src="${url || DEFAULT_AVATAR}" alt="${esc(alt)}" class="${cls}" onerror="this.onerror=null;this.src='${DEFAULT_AVATAR}'">`;
+  }
+  // "Green Bay Packers" -> small city + bold nickname; the city is the part
+  // that truncates first in a narrow row (see .mw-city in dashboard.css).
+  function teamNameHtml(team) {
+    const cut = team.lastIndexOf(" ");
+    return `<span class="mw-city">${team.slice(0, cut)}</span><span class="mw-nick">${team.slice(cut + 1)}</span>`;
+  }
+  // Hero tile for one of the two simulated chances, with a slim meter.
+  function kpiChance(label, pct) {
+    const width = pct === "<1" ? 0.5 : Number(pct) || 0;
+    return `
+      <div class="mw-kpi">
+        <span class="mw-kpi-label">${label}</span>
+        <span class="mw-kpi-value">${pct}%</span>
+        <span class="mw-meter"><span style="width:${width}%"></span></span>
+      </div>`;
+  }
+  function gameClock(game) {
+    const q = game.period >= 5 ? "OT" : `Q${game.period || 1}`;
+    if (game.clockSeconds == null) return q;
+    const m = Math.floor(game.clockSeconds / 60);
+    const s = String(Math.floor(game.clockSeconds % 60)).padStart(2, "0");
+    return `${q} ${m}:${s}`;
+  }
+
   async function loadMyWeek(week) {
     const myUid = auth.currentUser?.uid;
     if (!myUid) return;
 
     const me = scoresData[myUid];
+    myWeekProfilePic.onerror = () => { myWeekProfilePic.onerror = null; myWeekProfilePic.src = DEFAULT_AVATAR; };
     myWeekProfilePic.src = me?.photoURL || DEFAULT_AVATAR;
     myWeekName.textContent = me?.name || loggedInUser || "You";
-    myWeekTotalPoints.textContent = `${me?.overall_score ?? 0} pts`;
+    myWeekTotalPoints.textContent = `${(me?.overall_score ?? 0).toLocaleString()} pts this season`;
+    mwWeekLabel.textContent = `Week ${week}`;
+    mwWeekPoints.textContent = "--";
 
     const ranked = Object.entries(scoresData).map(([uid, p]) => ({ uid, overall: p.overall_score })).sort((a, b) => b.overall - a.overall);
     const myRankIndex = ranked.findIndex((p) => p.uid === myUid);
@@ -1230,9 +1348,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       myRankTied = ranked.filter((p) => p.overall === ranked[myRankIndex].overall).length > 1;
     }
 
-    myWeekOverallPos.innerHTML = myRank
-      ? `<span class="my-week-overall-pos-rank">${myRankTied ? "T-" : ""}${ordinal(myRank)}</span><span class="my-week-overall-pos-label">of ${ranked.length} players</span>`
-      : `<span class="my-week-overall-pos-label">Overall: --</span>`;
+    myWeekOverallPos.innerHTML = `
+      <span class="mw-kpi-label">Season rank</span>
+      <span class="mw-kpi-value">${myRank ? `${myRankTied ? "T-" : ""}${ordinal(myRank)}` : "--"}</span>
+      <span class="mw-kpi-sub">of ${ranked.length} players</span>`;
 
     // Closest trailing players — sorted descending, so the entries right
     // after me are already in closest-first order; just cap the gap and count.
@@ -1259,26 +1378,28 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     myWeekOnYourHeels.innerHTML = "";
     if (onYourHeels.length === 0) {
-      myWeekOnYourHeels.innerHTML = "<li>There are no players within 50 points behind you!</li>";
+      myWeekOnYourHeels.innerHTML = `<li class="mw-empty">Nobody's within 50 points behind you.</li>`;
     } else {
       onYourHeels.forEach((p) => {
         const player = scoresData[p.uid];
         const gap = myOverall - p.overall;
         const li = document.createElement("li");
-        li.className = "pick-row";
+        li.className = "mw-row";
         li.innerHTML = `
-          <img src="${player?.photoURL || DEFAULT_AVATAR}" alt="${player?.name || ""}" class="heels-avatar">
-          <span class="team-name">${player?.name || "Unknown"}</span>
-          <span class="team-points">-${gap}</span>
+          ${avatarImg(player?.photoURL, "mw-row-avatar")}
+          <span class="mw-row-main"><span class="mw-row-title"><span class="mw-person">${player?.name || "Unknown"}</span></span></span>
+          <span class="mw-gap">&minus;${gap}</span>
         `;
         myWeekOnYourHeels.appendChild(li);
       });
     }
 
-    myWeekPicksList.innerHTML = "<li>Loading...</li>";
+    myWeekPicksList.innerHTML = `<li class="mw-empty">Loading your picks…</li>`;
     myWeekPicksTotal.textContent = "";
     myWeekMostPicked.innerHTML = "";
-    myWeekWinChance.innerHTML = `<span class="my-week-win-chance-label">Calculating your chances...</span>`;
+    mwPopularMeta.textContent = "";
+    myWeekWinChance.innerHTML = kpiChance("Win the week", "--") + kpiChance("Top-3 finish", "--");
+    rootingGuideList.innerHTML = `<li class="mw-empty">Working out who to root for…</li>`;
 
     try {
       const [myWeek, gamesData] = await Promise.all([fetchMyWeek(currentLeagueId, week), fetchGames()]);
@@ -1287,7 +1408,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       myWeekPicksList.innerHTML = "";
       if (!weekData.teams || Object.keys(weekData.teams).length === 0) {
-        myWeekPicksList.innerHTML = "<li>No picks submitted</li>";
+        myWeekPicksList.innerHTML = `<li class="mw-empty">No picks submitted</li>`;
       } else {
         const bonusTeam = Object.entries(weekData.teams).find(([, info]) => info.bonus);
         const otherTeams = Object.entries(weekData.teams).filter(([, info]) => !info.bonus);
@@ -1297,58 +1418,189 @@ document.addEventListener("DOMContentLoaded", async () => {
         if (bonusTeam) orderedTeams.push(bonusTeam);
         orderedTeams.push(...otherTeams);
 
+        // Scoreboard-style row: team, then "vs/@ opponent · kickoff / live
+        // score / final" underneath, points pill on the right.
         orderedTeams.forEach(([team, info]) => {
-          const li = document.createElement("li");
-          li.className = "pick-row";
-          if (info.bonus) li.classList.add("bonus");
-
           const game = gamesForWeek.find((g) => g.homeTeam === team || g.awayTeam === team);
-          let resultClass = "";
-          if (game && game.status === "Completed") resultClass = info.points > 0 ? "win" : "loss";
+          const isHome = game?.homeTeam === team;
+          const opp = game ? (isHome ? game.awayTeam : game.homeTeam) : null;
+          const mine = game ? (isHome ? game.homeScore : game.awayScore) : 0;
+          const theirs = game ? (isHome ? game.awayScore : game.homeScore) : 0;
 
+          let state = "pending";
+          let status = "";
+          let pts = "&ndash;";
+          if (game?.status === "Completed") {
+            const res = mine > theirs ? "W" : mine < theirs ? "L" : "T";
+            state = res === "W" ? "win" : res === "L" ? "loss" : "tie";
+            status = `Final &middot; ${res} ${mine}&ndash;${theirs}`;
+            pts = info.points > 0 ? `+${info.points}` : "0";
+          } else if (game?.status === "In Progress") {
+            state = "live";
+            status = `${gameClock(game)} &middot; ${mine}&ndash;${theirs}`;
+            pts = "LIVE";
+          } else if (game) {
+            status = [game.weekday?.slice(0, 3), game.gameTime].filter(Boolean).join(" ");
+          }
+
+          const li = document.createElement("li");
+          li.className = `mw-row mw-pick is-${state}${info.bonus ? " is-bonus" : ""}`;
           li.innerHTML = `
-            <img src="${getLogoPath(team)}" alt="${team}" class="team-logo">
-            <span class="team-name ${resultClass}">${team}</span>
-            <span class="team-points">${info.points}</span>
+            <img src="${getLogoPath(team)}" alt="" class="mw-row-logo">
+            <span class="mw-row-main">
+              <span class="mw-row-title" title="${team}">${teamNameHtml(team)}</span>
+              <span class="mw-row-sub"><span class="mw-sub-wrap">${opp ? `<span>${isHome ? "vs" : "@"} ${opp}</span>` : ""}${status ? `<span>${status}</span>` : ""}</span></span>
+            </span>
+            ${info.bonus ? `<span class="mw-bonus" title="Bonus pick" aria-label="Bonus pick"><span class="mw-bonus-text">Bonus</span></span>` : ""}
+            <span class="mw-pts">${pts}</span>
           `;
           myWeekPicksList.appendChild(li);
         });
       }
-      myWeekPicksTotal.textContent = `Total: ${weekData.total ?? 0}`;
+      myWeekPicksTotal.textContent = `${weekData.total ?? 0} pts`;
+      mwWeekPoints.textContent = weekData.total ?? 0;
 
+      // Share-of-league bars: each team's pick count against the league size.
+      const playerCount = Object.keys(scoresData).length || 1;
+      mwPopularMeta.textContent = `of ${playerCount} players`;
       myWeekMostPicked.innerHTML = "";
       if (!myWeek.mostPickedTeams || myWeek.mostPickedTeams.length === 0) {
-        myWeekMostPicked.innerHTML = "<li>No picks submitted yet this week</li>";
+        myWeekMostPicked.innerHTML = `<li class="mw-empty">No picks submitted yet this week</li>`;
       }
       (myWeek.mostPickedTeams || []).forEach(({ team, count }) => {
+        const isMine = Boolean(weekData.teams[team]);
         const li = document.createElement("li");
-        li.className = "pick-row";
-        if (weekData.teams[team]) li.classList.add("highlighted");
+        li.className = `mw-row mw-pop${isMine ? " is-mine" : ""}`;
         li.innerHTML = `
-          <img src="${getLogoPath(team)}" alt="${team}" class="team-logo">
-          <span class="team-name">${team}</span>
-          <span class="team-points">${count} player${count === 1 ? "" : "s"}</span>
+          <img src="${getLogoPath(team)}" alt="" class="mw-row-logo">
+          <span class="mw-row-main">
+            <span class="mw-row-title" title="${team}">${teamNameHtml(team)}${isMine ? `<span class="mw-tag" title="Your pick" aria-label="Your pick">Your pick</span>` : ""}</span>
+            <span class="mw-meter"><span style="width:${Math.min(100, (count / playerCount) * 100)}%"></span></span>
+          </span>
+          <span class="mw-count" title="${count} player${count === 1 ? "" : "s"}">${count}</span>
         `;
         myWeekMostPicked.appendChild(li);
       });
 
-      myWeekWinChance.innerHTML = `
-        <div class="my-week-chance-stat">
-          <span class="my-week-win-chance-pct">${myWeek.winChancePct}%</span>
-          <span class="my-week-win-chance-label">chance to win the week</span>
-        </div>
-        <div class="my-week-chance-stat my-week-chance-stat-top3">
-          <span class="my-week-win-chance-pct">${myWeek.top3ChancePct}%</span>
-          <span class="my-week-win-chance-label">chance of a top-3 finish</span>
-        </div>
-      `;
+      myWeekWinChance.innerHTML = kpiChance("Win the week", myWeek.winChancePct) + kpiChance("Top-3 finish", myWeek.top3ChancePct);
 
       renderSeasonTrend(myUid, gamesData);
+      lastRootingGuide = myWeek.rootingGuide;
+      renderRootingGuide();
     } catch (err) {
       console.error("Error loading my-week:", err);
-      myWeekPicksList.innerHTML = "<li>Error loading this week's data</li>";
+      myWeekPicksList.innerHTML = `<li class="mw-empty">Error loading this week's data</li>`;
       myWeekPicksTotal.textContent = "";
       myWeekWinChance.innerHTML = "";
+      lastRootingGuide = null;
+      rootingGuideList.innerHTML = `<li class="mw-empty">Couldn't load the rooting guide.</li>`;
+    }
+  }
+
+  // =========================
+  // Rooting Guide (My Week)
+  // =========================
+  // Every still-undecided game this week, which side to cheer for, and how
+  // much it moves you — either your expected spot on the season leaderboard
+  // ("season") or your chance to win the week ("week"). The server sends
+  // both conditional numbers per game; this just picks a side and ranks.
+  guideTabs.forEach((btn) => {
+    btn.onclick = () => {
+      rootingGuideMode = btn.dataset.guideMode;
+      guideTabs.forEach((b) => b.classList.toggle("active", b === btn));
+      renderRootingGuide();
+    };
+  });
+
+  function renderRootingGuide() {
+    const guide = lastRootingGuide;
+    const season = rootingGuideMode === "season";
+    rootingGuideList.innerHTML = "";
+    if (!guide) {
+      rootingGuideList.innerHTML = "<li>Submit your picks to see who to root for.</li>";
+      return;
+    }
+    if (guide.games.length === 0) {
+      rootingGuideList.innerHTML = "<li>Every game this week is final. Nothing left to root for.</li>";
+      return;
+    }
+
+    const rows = guide.games.map((g) => {
+      let rootHome;
+      let impact;
+      if (season) {
+        // Lower expected leaderboard spot is better.
+        rootHome = (g.rankIfHome ?? Infinity) <= (g.rankIfAway ?? Infinity);
+        impact = g.rankIfHome != null && g.rankIfAway != null ? Math.abs(g.rankIfHome - g.rankIfAway) : 0;
+      } else {
+        rootHome = (g.winIfHome ?? -1) >= (g.winIfAway ?? -1);
+        impact = g.winIfHome != null && g.winIfAway != null ? Math.abs(g.winIfHome - g.winIfAway) * 100 : 0;
+      }
+      return { g, rootHome, impact };
+    });
+    const threshold = season ? 0.05 : 0.5;
+    const big = rows.filter((r) => r.impact >= threshold).sort((a, b) => b.impact - a.impact);
+    const quiet = rows.filter((r) => r.impact < threshold);
+
+    // One line per team, away on top and "@ home" below (sportsbook-style),
+    // logos aligned by a fixed-width "@" slot. The team to root for gets a
+    // soft green highlight and a check badge; the other side is muted.
+    const teamLine = (team, isRoot, isHome) => `
+      <div class="gt-line${isRoot ? " root" : ""}" title="${team}">
+        <span class="gt-at">${isHome ? "@" : ""}</span>
+        <img src="${getLogoPath(team)}" alt="">
+        <span class="gt-name"><span class="gt-city">${team.slice(0, team.lastIndexOf(" "))}</span><span class="gt-nick">${team.split(" ").pop()}</span></span>
+        ${isRoot ? `<span class="gt-check" aria-label="Root for this team">&#10003;</span>` : ""}
+      </div>`;
+
+    big.forEach(({ g, rootHome, impact }) => {
+      const root = rootHome ? g.homeTeam : g.awayTeam;
+      const other = rootHome ? g.awayTeam : g.homeTeam;
+      const othersOnOther = rootHome ? g.awayOthers : g.homeOthers;
+      let reason;
+      if (g.mine === root) reason = g.myBonus ? "Your bonus pick" : "Your pick";
+      else if (g.mine === other) reason = "Against your own pick";
+      else if (othersOnOther) reason = `Sinks ${othersOnOther} player${othersOnOther === 1 ? "'s" : "s'"} pick${othersOnOther === 1 ? "" : "s"}`;
+      else reason = "Shakes up the standings";
+
+      const value = season
+        ? `<span class="gi-arrow">▲</span> ${impact.toFixed(1)} spot${impact.toFixed(1) === "1.0" ? "" : "s"}`
+        : `<span class="gi-arrow">▲</span> ${impact < 10 ? impact.toFixed(1) : Math.round(impact)}% win chance`;
+
+      // Ring = the chance the team you're rooting for actually wins its game
+      // (market odds pre-game, live score + clock once it's under way).
+      const rootWinPct = (rootHome ? g.homeWinProb : 1 - g.homeWinProb) * 100;
+      const ringLevel = rootWinPct < 25 ? "low" : rootWinPct <= 75 ? "mid" : "high";
+      const ringLabel = rootWinPct < 1 ? "<1" : String(Math.round(rootWinPct));
+
+      const li = document.createElement("li");
+      li.className = "guide-row";
+      li.innerHTML = `
+        <div class="guide-matchup">
+          ${teamLine(g.awayTeam, !rootHome, false)}
+          ${teamLine(g.homeTeam, rootHome, true)}
+        </div>
+        <div class="guide-ring ${ringLevel}" style="--p:${rootWinPct.toFixed(1)}"
+             title="${root} have a ${ringLabel}% chance to win this game">
+          <span>${ringLabel}%</span>
+        </div>
+        <div class="guide-foot">
+          <span class="guide-impact-value">${value}</span>
+          <span class="guide-reason">${reason}</span>
+          ${g.status === "In Progress" ? `<span class="guide-live">LIVE</span>` : ""}
+        </div>
+      `;
+      rootingGuideList.appendChild(li);
+    });
+
+    if (big.length === 0) {
+      rootingGuideList.innerHTML = "<li>None of the remaining games move you much either way.</li>";
+    }
+    if (quiet.length) {
+      const li = document.createElement("li");
+      li.className = "guide-quiet";
+      li.textContent = `${quiet.length} other game${quiet.length === 1 ? "" : "s"} barely affect${quiet.length === 1 ? "s" : ""} you.`;
+      rootingGuideList.appendChild(li);
     }
   }
 
@@ -1886,7 +2138,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     matchupsContainer.classList.toggle("matchups-two-col", columns >= 3);
   }
   window.addEventListener("resize", () => requestAnimationFrame(updateMatchupsColumnCount));
-  window.addEventListener("resize", () => requestAnimationFrame(fitPodiumNames));
 
   // =========================
   // Matchups

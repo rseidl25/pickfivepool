@@ -180,210 +180,523 @@ html, body { height: 100%; }
   margin: 8px 0 20px;
 }
 
-/* ---- Leaderboard podium ----
-   Classic podium shape: 1st is a wide pill on top; 2nd and 3rd sit side by
-   side underneath, each individually as wide as 1st (not half its width)
-   so the bottom row is wider overall and extends past 1st's edges on both
-   sides, meeting in the middle below it — same idea as the reference
-   sketch. Each pill has the same max-width and shrinks together if the
-   viewport can't fit two of them at full size. Ties at any position
-   render as multiple player chips sharing that one pill (wrapping onto
-   extra lines inside it) instead of getting their own pill. */
-.leaderboard-podium {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-  margin: 0 auto 20px;
+/* ---- Leaderboard (refresh) ----
+   Same look as My Week: it shares the --mw-* theme colours (see the
+   `.mw, .lb` rules below), so cards, rows and "you" highlights follow
+   Light / Dark / Original the same way. A header with the week's status and
+   a "You" shortcut, a podium of three cards (2nd | 1st | 3rd, 1st standing
+   tallest; tied players share one card as overlapping avatars), then
+   everyone else as rows in a card. */
+.lb {
+  --lb-gold: #e9c400;
+  --lb-silver: #aab4c3;
+  --lb-bronze: #c98a52;
+  --lb-up: #1e8e3e;
+  --lb-down: #d93025;
 }
-/* No podium rows (no games completed yet this week) — collapse the
-   container's own margin too, instead of leaving a gap where the 1st/2nd/
-   3rd pills would've sat. */
-.leaderboard-podium:empty { display: none; margin: 0; }
-.podium-top-row,
-.podium-bottom-row { display: flex; justify-content: center; gap: 14px; width: 100%; }
+/* Rows are dark on Dark, so the movement arrows need lighter tones there. */
+:root[data-theme="dark"] .lb { --lb-up: #81c995; --lb-down: #f28b82; }
 
-.podium-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
+/* Header */
+.lb-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.lb-head-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lb-title { margin: 0; font: var(--md-type-headline-sm); font-weight: 700; color: var(--md-sys-color-on-surface); }
+.lb-status {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: var(--md-type-label-md); text-transform: uppercase; letter-spacing: 0.08em; color: var(--md-sys-color-on-surface-variant);
+}
+.lb-status:empty { display: none; }
+.lb-status.is-live::before {
+  content: ""; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--md-sys-color-error); animation: lb-pulse 1.6s ease-in-out infinite;
+}
+@keyframes lb-pulse { 50% { opacity: 0.3; } }
+.lb-me {
+  display: inline-flex; align-items: center; gap: 8px; flex: none;
+  padding: 4px 16px 4px 4px; border: 0; border-radius: var(--md-sys-shape-corner-full);
+  background: var(--mw-card); color: var(--mw-card-fg); box-shadow: var(--md-sys-elevation-1);
+  font: var(--md-type-label-lg); cursor: pointer;
+}
+.lb-me[hidden] { display: none; } /* the class's display would otherwise beat [hidden] */
+.lb-me:hover { box-shadow: var(--md-sys-elevation-2); }
+.lb-me:focus-visible { outline: 2px solid var(--mw-mine); outline-offset: 2px; }
+.lb-me-avatar { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; box-sizing: border-box; border: 2px solid var(--mw-mine); }
+.lb-me-rank { font-weight: 800; }
+.lb-me-pts { color: var(--mw-card-muted); font-variant-numeric: tabular-nums; }
+
+/* Body: on wide screens the podium is a panel beside the standings and
+   stays in view while the (longer) standings scroll; narrower screens stack
+   it above them. No podium yet (no game final) = standings full width. */
+.lb-body { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); gap: 16px; align-items: start; }
+.lb-body:has(.lb-podium:empty) { grid-template-columns: minmax(0, 1fr); }
+
+/* Podium: 1st on top, 2nd and 3rd side by side beneath it, always in rank
+   order (a missing rank just leaves the next one in its place). */
+.lb-podium { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.lb-podium:empty { display: none; }
+.lb-pod-row { display: flex; gap: 12px; }
+.lb-pod-row > .lb-pod { flex: 1 1 0; }
+.lb-pod-row > .lb-pod:not(.is-tied) { justify-content: center; }
+/* If 2nd or 3rd is a tie, side by side would leave a short solo card next
+   to a tall list of tiles. Stack them full width instead: the solo card goes
+   sideways (avatar left, name and score right) and the tied card's tiles
+   get room to sit two across. flex: none so the column doesn't share its
+   height out equally between them. */
+.lb-pod-row:has(> .is-tied) { flex-direction: column; }
+.lb-pod-row:has(> .is-tied) > .lb-pod { flex: none; }
+.lb-pod-row:has(> .is-tied) > .lb-pod:not(.is-tied) { flex-direction: row; gap: 16px; text-align: left; }
+.lb-pod-row:has(> .is-tied) > .lb-pod:not(.is-tied) .lb-pod-avatar-wrap { margin-bottom: 8px; }
+.lb-pod-row:has(> .is-tied) > .lb-pod:not(.is-tied) .lb-pod-info { align-items: flex-start; }
+.lb-pod {
+  --medal: var(--lb-gold);
+  position: relative; overflow: hidden; min-width: 0; box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center;
+  padding: 20px 14px 16px; border-radius: 20px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--medal) 20%, var(--mw-card)) 0%, var(--mw-card) 60%);
+  color: var(--mw-card-fg); box-shadow: var(--md-sys-elevation-1);
+}
+/* Medal strip across the top (the card clips it to its corners). */
+.lb-pod::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 4px; background: var(--medal); }
+/* On the navy / dark cards a medal wash turns muddy (gold + navy = olive),
+   so those themes keep a plain card and let the strip, rings and badge
+   carry the colour. */
+:root[data-theme="original"] .lb-pod,
+:root[data-theme="dark"] .lb-pod { background: var(--mw-card); }
+.lb-pod-1 { padding: 26px 16px 20px; box-shadow: var(--md-sys-elevation-2); }
+.lb-pod-2 { --medal: var(--lb-silver); }
+.lb-pod-3 { --medal: var(--lb-bronze); }
+.lb-pod.is-me { box-shadow: 0 0 0 3px var(--mw-mine), var(--md-sys-elevation-1); }
+
+.lb-medal {
+  min-width: 26px; height: 26px; padding: 0 6px; box-sizing: border-box; border-radius: 13px;
+  display: inline-grid; place-items: center; background: var(--medal); color: #1a1a1a;
+  font: var(--md-type-label-lg); font-weight: 800;
+}
+.lb-pod-pts { font: var(--md-type-headline-sm); font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.lb-pod-pts span { margin-left: 4px; font: var(--md-type-label-md); font-weight: 600; color: var(--mw-card-muted); }
+.lb-pod-sub { font: var(--md-type-label-md); color: var(--mw-card-muted); }
+
+/* One player at this rank: big avatar with the medal badge on its edge. */
+.lb-pod-avatar-wrap { position: relative; margin-bottom: 12px; }
+.lb-pod-avatar-wrap .lb-medal { position: absolute; left: 50%; bottom: -11px; transform: translateX(-50%); box-shadow: 0 0 0 3px var(--mw-card); }
+.lb-pod-avatar {
+  display: block; width: 72px; height: 72px; box-sizing: border-box; border-radius: 50%;
+  object-fit: cover; cursor: zoom-in; border: 3px solid var(--medal);
+}
+.lb-pod-1 .lb-pod-avatar { width: 96px; height: 96px; border-width: 4px; }
+.lb-pod-1 .lb-pod-avatar-wrap .lb-medal { min-width: 30px; height: 30px; border-radius: 15px; font-size: 16px; }
+.lb-pod-info { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.lb-pod-name {
+  max-width: 100%; font: var(--md-type-title-md); font-weight: 700; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.lb-pod-1 .lb-pod-name { font: var(--md-type-title-lg); font-weight: 700; }
+.lb-pod-1 .lb-pod-pts { font-size: 32px; }
+
+/* Tied: medal + shared score up top, then every tied player as a tile —
+   two across where there's room, one per line on narrow cards. */
+.lb-pod-score { display: flex; align-items: center; gap: 10px; }
+.lb-pod-1.is-tied .lb-medal { min-width: 30px; height: 30px; border-radius: 15px; font-size: 16px; }
+.lb-chips {
+  list-style: none; margin: 8px 0 0; padding: 0; width: 100%;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 6px;
+}
+.lb-chip {
+  display: flex; align-items: center; gap: 8px; min-width: 0; box-sizing: border-box;
+  padding: 6px 10px 6px 6px; border-radius: 12px; text-align: left;
+  background: var(--mw-row); color: var(--md-sys-color-on-surface);
+}
+.lb-chip.is-me { box-shadow: inset 0 0 0 2px var(--mw-mine); }
+.lb-chip-avatar {
+  width: 36px; height: 36px; flex: none; box-sizing: border-box; border-radius: 50%;
+  object-fit: cover; cursor: zoom-in; border: 2px solid var(--medal);
+}
+.lb-chip-name {
+  min-width: 0; font: var(--md-type-body-md); font-weight: 600; line-height: 1.25; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+
+/* Below ~1000px the side panel would squeeze the standings: stack instead. */
+@media (max-width: 1000px) {
+  .lb-body { grid-template-columns: minmax(0, 1fr); }
+  .lb-podium { position: static; }
+}
+
+/* Standings */
+.lb-card { padding: 16px; border-radius: 16px; background: var(--mw-card); color: var(--mw-card-fg); box-shadow: var(--md-sys-elevation-1); }
+.lb-card:has(.lb-list:empty) { display: none; } /* everyone fit on the podium */
+.lb-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.lb-card h3 { margin: 0; font: var(--md-type-title-sm); font-weight: 700; color: var(--mw-card-fg); }
+.lb-card-meta { font: var(--md-type-label-md); color: var(--mw-card-muted); white-space: nowrap; }
+.lb-empty { padding: 6px 2px; font: var(--md-type-body-md); color: var(--mw-card-muted); }
+.lb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.lb-row {
+  position: relative; overflow: hidden; box-sizing: border-box;
+  display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px 8px 12px;
+  border-radius: 12px; background: var(--mw-row); color: var(--md-sys-color-on-surface);
+}
+/* Your row: the same full-height left stripe as your picks on My Week. */
+.lb-row.is-me::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--mw-mine); }
+.lb-rank { flex: none; width: 36px; text-align: center; font: var(--md-type-title-md); font-weight: 800; font-variant-numeric: tabular-nums; }
+.lb-tie { margin-right: 1px; font-size: 0.7em; font-weight: 700; color: var(--md-sys-color-on-surface-variant); }
+.lb-move { flex: none; width: 32px; font: var(--md-type-label-md); font-weight: 700; font-variant-numeric: tabular-nums; }
+.lb-move.up { color: var(--lb-up); }
+.lb-move.down { color: var(--lb-down); }
+.lb-move.flat { color: var(--md-sys-color-on-surface-variant); opacity: 0.6; }
+.lb-avatar { width: 40px; height: 40px; flex: none; border-radius: 50%; object-fit: cover; cursor: zoom-in; }
+.lb-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.lb-row-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lb-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--md-type-body-lg); font-weight: 600; }
+.lb-sub { font: var(--md-type-body-sm); color: var(--md-sys-color-on-surface-variant); }
+.lb-pts { flex: none; font: var(--md-type-title-md); font-weight: 800; font-variant-numeric: tabular-nums; }
+.lb-pts span { margin-left: 3px; font: var(--md-type-label-sm); font-weight: 600; color: var(--md-sys-color-on-surface-variant); }
+.lb-you {
+  flex: none; padding: 2px 8px; border-radius: var(--md-sys-shape-corner-full);
+  font: var(--md-type-label-sm); font-weight: 600; letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--mw-mine) 14%, transparent); color: var(--mw-mine-ink);
+}
+
+/* "You" button target: a brief ring so your spot is easy to find. */
+@keyframes lb-flash { 0%, 100% { box-shadow: 0 0 0 0 transparent; } 35% { box-shadow: 0 0 0 3px var(--mw-mine); } }
+.lb-flash { animation: lb-flash 1.2s ease 2; }
+@media (prefers-reduced-motion: reduce) {
+  .lb-status.is-live::before, .lb-flash { animation: none; }
+}
+
+/* The default avatar is a black silhouette on a transparent background; a
+   light circle behind it keeps it visible on dark rows (photos cover it). */
+.lb-avatar, .lb-pod-avatar, .lb-chip-avatar, .lb-me-avatar, .mw-row-avatar, .mw-avatar { background-color: #e8eaed; }
+
+/* Rank, then the movement arrow beside it (stacked under it on phones). */
+.lb-pos { flex: none; display: flex; align-items: center; }
+
+/* Phones: same order, smaller. A solo 1st goes sideways (avatar left, name
+   and score right) so the top card stays short. The title is dropped like
+   the other tabs' titles on mobile (the week strip already says Overall /
+   Week N), leaving the status line and the "You" button. */
+@media (max-width: 600px) {
+  .lb { gap: 12px; }
+  .lb-head { align-items: center; }
+  .lb-title { display: none; }
+  .lb-me { padding-right: 12px; gap: 6px; }
+  .lb-me-avatar { width: 28px; height: 28px; }
+  .lb-podium, .lb-pod-row { gap: 8px; }
+  .lb-pod { padding: 16px 10px 12px; border-radius: 16px; gap: 2px; }
+  .lb-pod-1 { padding: 20px 12px 14px; }
+  .lb-pod-1:not(.is-tied) { flex-direction: row; justify-content: center; gap: 16px; text-align: left; }
+  .lb-pod-1:not(.is-tied) .lb-pod-avatar-wrap { margin-bottom: 8px; }
+  .lb-pod-1:not(.is-tied) .lb-pod-info { align-items: flex-start; }
+  .lb-pod-avatar { width: 52px; height: 52px; }
+  .lb-pod-1 .lb-pod-avatar { width: 72px; height: 72px; border-width: 3px; }
+  .lb-pod-name { font: var(--md-type-label-lg); font-weight: 700; }
+  .lb-pod-1 .lb-pod-name { font: var(--md-type-title-md); font-weight: 700; }
+  .lb-pod-pts { font-size: 20px; }
+  .lb-pod-1 .lb-pod-pts { font-size: 26px; }
+  .lb-pod-pts span { margin-left: 2px; font-size: 11px; }
+  .lb-pod-sub { font-size: 11px; }
+  .lb-chips { grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); } /* two across on a phone-wide card */
+  .lb-chip { gap: 6px; padding: 5px 8px 5px 5px; }
+  .lb-chip-avatar { width: 28px; height: 28px; }
+  .lb-chip-name { font: var(--md-type-body-sm); font-weight: 600; }
+  .lb-card { padding: 12px; }
+  .lb-row { gap: 10px; min-height: 52px; padding: 8px 12px 8px 6px; }
+  .lb-pos { flex-direction: column; width: 30px; }
+  .lb-rank { width: auto; font-size: 15px; line-height: 1.2; }
+  .lb-move { width: auto; font-size: 10px; line-height: 1.2; }
+  .lb-pts span { display: none; } /* the podium already says "pts"; rows need the room for names */
+  .lb-avatar { width: 34px; height: 34px; }
+  .lb-name { font: var(--md-type-body-md); font-weight: 600; }
+}
+
+/* ---- My Week (refresh) ----
+   Hero banner (identity + the four numbers that matter this week), then two
+   columns: what's yours this week on the left (picks, rooting guide) and the
+   league around you on the right (close behind, most picked, season trend).
+   Colors come from a few --mw-* variables set per theme below, so every
+   card, row and pill follows Light / Dark / Original without per-element
+   theme overrides. Rows inside a card are always a "surface" tone with
+   on-surface text, so they read the same on a navy card or a white one. */
+#my-week-title { display: none; } /* the hero's "Week N" eyebrow is the title now */
+.mw, .lb {
+  --mw-card: var(--md-sys-color-surface-container-lowest);
+  --mw-card-fg: var(--md-sys-color-on-surface);
+  --mw-card-muted: var(--md-sys-color-on-surface-variant);
+  --mw-row: var(--md-sys-color-surface-container-low);
+  --mw-hero-bg: linear-gradient(135deg, var(--md-sys-color-primary) 0%, color-mix(in srgb, var(--md-sys-color-primary) 70%, #000) 100%);
+  --mw-hero-fg: var(--md-sys-color-on-primary);
+  --mw-accent: var(--brand-gold);
+  --mw-mine: var(--md-sys-color-primary);      /* "your pick" marker + bar */
+  --mw-mine-ink: var(--md-sys-color-primary);  /* "your pick" tag text */
+  display: flex; flex-direction: column; gap: 16px;
+}
+:root[data-theme="original"] .mw,
+:root[data-theme="original"] .lb {
+  --mw-card: var(--md-sys-color-primary);
+  --mw-card-fg: #ffffff;
+  --mw-card-muted: rgba(255, 255, 255, 0.72);
+  --mw-row: #ffffff;
+  --mw-hero-bg: linear-gradient(135deg, #1d2d44 0%, #2d4a6e 100%);
+  /* Navy would vanish against the navy card; teal is the Season Trend
+     "Points" colour, already part of this page. Darker teal for tag text
+     so it stays readable on the light tint (about 4.8:1). */
+  --mw-mine: var(--trend-points-color);
+  --mw-mine-ink: #00737f;
+}
+:root[data-theme="dark"] .mw,
+:root[data-theme="dark"] .lb {
+  --mw-card: var(--md-sys-color-surface-container-low);
+  --mw-row: var(--md-sys-color-surface-container-high);
+  --mw-hero-bg: linear-gradient(135deg, var(--md-sys-color-primary-container) 0%, #0b3470 100%);
+  --mw-hero-fg: var(--md-sys-color-on-primary-container);
+}
+
+/* Hero */
+.mw-hero {
+  display: flex; align-items: center; gap: 24px; padding: 20px 24px;
+  border-radius: 20px; background: var(--mw-hero-bg); color: var(--mw-hero-fg);
+  box-shadow: var(--md-sys-elevation-2);
+}
+.mw-id { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 0 1 auto; }
+.mw-avatar {
+  width: 72px; height: 72px; flex: none; border-radius: 50%; object-fit: cover;
+  border: 3px solid var(--mw-accent); background: rgba(255, 255, 255, 0.15);
+}
+.mw-id-text { display: flex; flex-direction: column; min-width: 0; }
+.mw-eyebrow,
+.mw-kpi-label { font: var(--md-type-label-sm); text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.75; white-space: nowrap; }
+.mw-name { font: var(--md-type-headline-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mw-id-sub { font: var(--md-type-body-md); opacity: 0.8; white-space: nowrap; }
+.mw-kpis { flex: 1; max-width: 680px; margin-left: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mw-kpi-group { display: contents; } /* its two chance tiles sit in .mw-kpis' grid */
+.mw-kpi { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 4px 16px; border-left: 1px solid rgba(255, 255, 255, 0.18); }
+.mw-kpi-value { font: var(--md-type-headline-md); font-size: 28px; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mw-kpi-sub { font: var(--md-type-body-sm); opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mw-meter { display: block; height: 6px; margin-top: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); overflow: hidden; }
+.mw-meter > span { display: block; height: 100%; border-radius: 3px; background: var(--mw-accent); }
+
+/* Columns */
+.mw-cols { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 16px; align-items: start; }
+.mw-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+/* Cards */
+.mw-card { min-width: 0; padding: 16px; border-radius: 16px; background: var(--mw-card); color: var(--mw-card-fg); box-shadow: var(--md-sys-elevation-1); }
+.mw-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.mw-card h3 { margin: 0; font: var(--md-type-title-sm); font-weight: 700; color: var(--mw-card-fg); }
+.mw-card-meta { font: var(--md-type-label-md); color: var(--mw-card-muted); white-space: nowrap; }
+.mw-empty { padding: 6px 2px; font: var(--md-type-body-md); color: var(--mw-card-muted); }
+
+/* Shared list rows (picks, close behind, most picked) */
+.mw-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.mw-row {
+  display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 12px; box-sizing: border-box;
+  position: relative; border-radius: 12px; background: var(--mw-row); color: var(--md-sys-color-on-surface);
+}
+/* Left marker (bonus pick, your picks in Most Picked): a full-height stripe
+   on the row's left edge. The row clips it, so its ends follow the rounded
+   corners like a coloured left border, without shifting the row's content. */
+.mw-pick.is-bonus,
+.mw-pop.is-mine { overflow: hidden; }
+.mw-pick.is-bonus::before,
+.mw-pop.is-mine::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--mw-marker);
+}
+.mw-pick.is-bonus { --mw-marker: var(--brand-gold); }
+.mw-pop.is-mine { --mw-marker: var(--mw-mine); }
+.mw-row-logo { width: 28px; height: 28px; flex: none; object-fit: contain; }
+.mw-row-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; object-fit: cover; }
+.mw-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mw-row-title { display: flex; align-items: baseline; gap: 0.3em; min-width: 0; white-space: nowrap; font: var(--md-type-body-md); }
+/* City gives way first so the nickname never truncates (same as the guide). */
+.mw-city { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--md-sys-color-on-surface-variant); }
+.mw-nick { flex: none; font-weight: 700; }
+.mw-person { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.mw-row-sub { font: var(--md-type-body-sm); color: var(--md-sys-color-on-surface-variant); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* "vs Miami Dolphins · Sun 1:00 PM": the two parts sit on one line when they
+   fit and the time drops to its own line when they don't. Every part carries
+   a leading "·"; the wrapper is pulled 1em left so whichever part starts a
+   line has its dot clipped by .mw-row-sub's overflow, leaving dots only
+   between parts that share a line. */
+.mw-sub-wrap { display: flex; flex-wrap: wrap; margin-left: -1em; }
+.mw-sub-wrap > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mw-sub-wrap > span::before { content: "\00b7"; display: inline-block; width: 1em; text-align: center; }
+/* Narrow cards (phones, small desktops): every row stacks the time under
+   the opponent, so rows stay one height instead of wrapping one by one. */
+.mw-picks { container: mwpicks / inline-size; }
+@container mwpicks (max-width: 420px) {
+  .mw-sub-wrap { flex-direction: column; }
+}
+
+/* My Picks: result pill + bonus marker */
+.mw-pts {
+  flex: none; min-width: 44px; padding: 4px 10px; box-sizing: border-box; text-align: center;
+  border-radius: var(--md-sys-shape-corner-full); font: var(--md-type-label-lg); font-weight: 700; font-variant-numeric: tabular-nums;
+  background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant);
+}
+.mw-pick.is-win .mw-pts { background: #e6f4ea; color: #146c2e; }
+.mw-pick.is-loss .mw-pts { background: #fce8e6; color: #b3261e; }
+.mw-pick.is-live .mw-pts { background: var(--md-sys-color-error); color: #fff; font-size: 11px; letter-spacing: 0.06em; }
+.mw-pick.is-loss .mw-row-logo,
+.mw-pick.is-loss .mw-row-main { opacity: 0.6; }
+.mw-bonus {
+  flex: none; padding: 3px 8px; border-radius: var(--md-sys-shape-corner-full);
+  font: var(--md-type-label-sm); text-transform: uppercase; letter-spacing: 0.06em;
+  background: var(--bonus-pick-highlight); color: #443800;
+}
+
+/* Players Close Behind: 5 rows visible, then scrolls (52px rows + 6px gaps) */
+#my-week-on-your-heels { max-height: calc(52px * 5 + 6px * 4); overflow-y: auto; padding-right: 4px; scrollbar-width: thin; scrollbar-color: var(--md-sys-color-outline-variant) transparent; }
+.mw-gap { flex: none; font: var(--md-type-label-lg); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--md-sys-color-on-surface-variant); }
+
+/* Most Picked: share-of-league bar under each team */
+.mw-row .mw-meter { height: 5px; margin-top: 5px; background: var(--md-sys-color-surface-container-highest); }
+.mw-row .mw-meter > span { background: var(--md-sys-color-primary); }
+.mw-pop.is-mine .mw-meter > span { background: var(--mw-mine); }
+/* "Your pick" tag: a tinted chip pushed to the right end of the name line
+   (lined up above the end of the bar), not crowded against the bold name. */
+.mw-pop .mw-nick { margin-right: 8px; }
+.mw-tag {
+  flex: none; margin-left: auto; align-self: center; padding: 2px 8px; border-radius: var(--md-sys-shape-corner-full);
+  font: var(--md-type-label-sm); font-weight: 600; letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--mw-mine) 14%, transparent); color: var(--mw-mine-ink);
+}
+/* Narrow cards: the tag shrinks to a check badge so the team name keeps
+   its city (the left marker still says "yours"). */
+.mw-popular { container: mwpop / inline-size; }
+@container mwpop (max-width: 400px) {
+  .mw-tag { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; font-size: 0; }
+  .mw-tag::before { content: "\2713"; font-size: 12px; font-weight: 700; line-height: 1; }
+}
+.mw-count { flex: none; min-width: 24px; text-align: right; font: var(--md-type-title-sm); font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* ---- Rooting Guide ----
+   Card under Players Close Behind: one row per still-undecided game, biggest
+   swing first. Each row reads like a sportsbook matchup: away team on top,
+   "@ home" below, logos aligned. The team to cheer for gets a light-green
+   tint + check badge (fixed colors, like .pick-row.highlighted, so it reads
+   the same in every theme); the other side is muted. The win-chance ring
+   sits to the right of the matchup; impact + reason sit on a footer line
+   under a hairline.
+   Rows have a fixed height so the list can be capped at exactly 4 full
+   rows; the scrollbar shows there are more. */
+.rooting-guide { --guide-row-h: 104px; --guide-gap: 8px; container: guide / inline-size; }
+.rooting-guide-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.rooting-guide-head h3 { margin: 0; }
+
+/* Segmented Season / This week switch */
+.guide-seg {
+  display: inline-flex; gap: 2px; padding: 3px;
   border-radius: var(--md-sys-shape-corner-full);
-  box-shadow: var(--md-sys-elevation-1);
-  padding: 12px 26px;
-  flex: 0 1 620px;
-  min-width: 0;
-}
-.podium-rank-1 { background: #e9dea7; min-height: 116px; padding: 14px 30px; }
-.podium-rank-2 { background: #d6d6d4; min-height: 116px; padding: 14px 26px; }
-.podium-rank-3 { background: #dac3ab; min-height: 116px; padding: 14px 26px; }
-
-/* Fixed dark text, not a theme token — the podium pill colors are fixed
-   light hexes in every theme, so on-surface (light in dark theme) would
-   be unreadable against them. */
-.podium-rank-num {
-  flex-shrink: 0;
-  font-weight: 800;
-  color: #1a1a1a;
-  line-height: 1;
-}
-.podium-rank-1 .podium-rank-num { font-size: 34px; }
-.podium-rank-2 .podium-rank-num,
-.podium-rank-3 .podium-rank-num { font-size: 26px; }
-
-.podium-players { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; flex: 1; min-width: 0; }
-.podium-player { display: flex; align-items: center; gap: 10px; min-width: 0; }
-
-/* More than 3 tied players: a stadium-radius pill stretched around several
-   wrapped rows reads as a shapeless blob, so switch to a rounded-rect
-   instead and pin the rank number to the top (rather than centering it
-   against a tall block). The row just grows taller to fit everyone —
-   no scrolling. */
-.podium-row-crowded {
-  border-radius: var(--md-sys-shape-corner-xl);
-  align-items: flex-start;
-}
-.podium-row-crowded .podium-rank-num { padding-top: 6px; }
-.podium-row-crowded .podium-players {
-  flex-wrap: nowrap;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-}
-/* Smaller avatar/text once scrolling — fits more rows per screenful so
-   there's less to scroll through in the first place. */
-.podium-row-crowded .podium-player { gap: 8px; }
-.podium-row-crowded .podium-avatar { width: 34px !important; height: 34px !important; border-width: 2px; }
-.podium-row-crowded .podium-name { font: var(--md-type-body-md); }
-.podium-row-crowded .podium-score { font: var(--md-type-body-sm); font-weight: 700; }
-
-.podium-avatar {
-  border-radius: 50%; object-fit: cover; flex-shrink: 0; cursor: zoom-in;
-  border: 3px solid var(--md-sys-color-surface-container-lowest);
-}
-.podium-rank-1 .podium-avatar { width: 84px; height: 84px; }
-.podium-rank-2 .podium-avatar,
-.podium-rank-3 .podium-avatar { width: 66px; height: 66px; }
-
-.podium-info { display: flex; flex-direction: column; min-width: 0; }
-.podium-name {
-  font: var(--md-type-title-md); color: #1a1a1a;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
-}
-.podium-score { font: var(--md-type-body-md); font-weight: 700; color: #444444; }
-
-/* Desktop: names read as "grand" — the pill has a lot of empty vertical
-   space at the base 16px title-md size. This is just the starting size;
-   fitPodiumNames() (dashboard.js) then shrinks each name only as far as its
-   own length actually requires, so a short name stays huge instead of every
-   name settling for one small safe-for-anything size. max-width is dropped
-   (JS measures the real flex-allotted width instead) and the ellipsis never
-   actually triggers once JS has run, but stays as a no-JS fallback. Mobile
-   (≤840px) is untouched — this whole block simply doesn't apply there. */
-@media (min-width: 841px) {
-  .podium-name { font-size: 32px; max-width: none; }
-  .podium-rank-2 .podium-name,
-  .podium-rank-3 .podium-name { font-size: 24px; }
-  .podium-score { font-size: 15px; }
-}
-
-.leaderboard-table {
-  width: 100%;
-  border-collapse: collapse;
-  background: var(--md-sys-color-surface-container-low);
-  border-radius: var(--md-sys-shape-corner-md);
-  overflow: hidden;
-  box-shadow: var(--md-sys-elevation-1);
-}
-/* Row dividers live on the <tr> (one border per row) rather than on each
-   <td> (three borders per row that have to line up) — with auto table
-   layout the columns land on fractional pixel widths, and three
-   independently-rounded per-cell borders can render a pixel out of step
-   with each other, showing up as a tiny "broken" seam where columns meet. */
-.leaderboard-table thead tr,
-.leaderboard-table tbody tr {
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-.leaderboard-table th {
   background: var(--md-sys-color-surface-container-highest);
-  color: var(--md-sys-color-on-surface-variant);
-  font: var(--md-type-title-sm);
-  text-transform: uppercase;
-  text-align: center;
-  padding: 12px 10px;
 }
-.leaderboard-table td {
-  padding: 12px 10px;
-  font: var(--md-type-title-sm);
-  color: var(--md-sys-color-on-surface);
-  text-align: center;
+.guide-seg-btn {
+  height: 28px; padding: 0 14px; border: 0; border-radius: var(--md-sys-shape-corner-full);
+  background: transparent; color: var(--md-sys-color-on-surface-variant);
+  font: var(--md-type-label-lg); cursor: pointer;
+  transition: background-color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard),
+              color var(--md-sys-motion-duration-short) var(--md-sys-motion-easing-standard);
 }
+.guide-seg-btn.active { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+.guide-seg-btn:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
 
-/* Original theme: navy header row + white rows + black hairlines, like v1's
-   leaderboard table, instead of the neutral M3 gray tones. */
-:root[data-theme="original"] .leaderboard-table {
-  border: 1px solid var(--md-sys-color-outline);
+/* Thin, quiet scrollbar instead of the browser's chunky default */
+.rooting-guide-list {
+  list-style: none; margin: 0; padding: 0 4px 0 0;
+  display: flex; flex-direction: column; gap: var(--guide-gap);
+  max-height: calc(var(--guide-row-h) * 4 + var(--guide-gap) * 3);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--md-sys-color-outline-variant) transparent;
 }
-:root[data-theme="original"] .leaderboard-table thead tr,
-:root[data-theme="original"] .leaderboard-table tbody tr {
-  border-bottom-color: var(--md-sys-color-outline);
-}
-:root[data-theme="original"] .leaderboard-table th {
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
-}
-:root[data-theme="original"] .leaderboard-table td {
-  background: var(--md-sys-color-surface-container-lowest);
-}
+.rooting-guide-list::-webkit-scrollbar { width: 6px; }
+.rooting-guide-list::-webkit-scrollbar-track { background: transparent; }
+.rooting-guide-list::-webkit-scrollbar-thumb { background: var(--md-sys-color-outline-variant); border-radius: 3px; }
 
-/* Light/Dark: the default header/even-row pairing below both land on
-   surface-container-highest, so the header visually disappears into every
-   other body row instead of reading as a header. Give it its own tone and
-   soften the stripe itself (low/container, not lowest/highest — that jump
-   read as a flat white/near-black-vs-gray checkerboard). Original is
-   unaffected — it already has its own navy-header override above. */
-:root[data-theme="light"] .leaderboard-table th,
-:root[data-theme="dark"] .leaderboard-table th {
-  background: var(--md-sys-color-surface-container-high);
+.guide-row {
+  flex: none; height: var(--guide-row-h); box-sizing: border-box;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1fr auto;
+  column-gap: 12px; padding: 9px 12px 8px;
+  border-radius: var(--md-sys-shape-corner-md);
+  background: var(--mw-row, var(--md-sys-color-surface-container-lowest));
   color: var(--md-sys-color-on-surface);
 }
-:root[data-theme="light"] #leaderboard-list tr:nth-child(odd) td,
-:root[data-theme="dark"] #leaderboard-list tr:nth-child(odd) td { background: var(--md-sys-color-surface-container-low); }
-:root[data-theme="light"] #leaderboard-list tr:nth-child(even) td,
-:root[data-theme="dark"] #leaderboard-list tr:nth-child(even) td { background: var(--md-sys-color-surface-container); }
-
-.leaderboard-player-cell { display: flex; align-items: center; justify-content: flex-start; gap: 10px; text-align: left; }
-.leaderboard-mini-pic { width: 46px; height: 46px; border-radius: 50%; object-fit: cover; flex-shrink: 0; cursor: zoom-in; }
-
-/* Zebra striping for contrast between rows. */
-#leaderboard-list tr:nth-child(odd) td { background: var(--md-sys-color-surface-container-lowest); }
-#leaderboard-list tr:nth-child(even) td { background: var(--md-sys-color-surface-container-highest); }
-
-/* ---- My Week ----
-   Modular layout: each card is only as tall as its own content (grid
-   align-items: start, no forced stretch) instead of the old equal-height
-   3-up grid. The profile card is the exception — it's the identity anchor
-   for the tab, so it spans the full height of the row (a single 1fr grid
-   row sized to the section's available viewport height) and centers its
-   contents vertically within that space on desktop. */
-#my-week-section.tab-section:not(.hidden) {
-  display: flex;
-  flex-direction: column;
-  min-height: 100%;
+.guide-matchup { display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; }
+.gt-line {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  height: 26px; padding: 0 6px 0 4px; border-radius: var(--md-sys-shape-corner-sm);
+  font: var(--md-type-body-md); color: var(--md-sys-color-on-surface-variant);
 }
-.my-week-grid {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(240px, 320px) 1fr 1fr;
-  grid-template-rows: 1fr;
-  align-items: start;
-  gap: 16px;
+.gt-line img { width: 20px; height: 20px; object-fit: contain; flex-shrink: 0; opacity: 0.55; }
+.gt-at { width: 12px; flex-shrink: 0; text-align: center; font: var(--md-type-label-sm); }
+/* The city gives way first ("Washi… Commanders"): the nickname never
+   truncates, since it's the part people actually recognize. */
+.gt-name { flex: 1; min-width: 0; display: flex; gap: 0.3em; white-space: nowrap; }
+.gt-city { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gt-nick { flex: none; font-weight: 600; }
+.gt-line.root { background: #e6f4ea; color: #0f5223; }
+.gt-line.root img { opacity: 1; }
+.gt-line.root .gt-nick { font-weight: 700; }
+.gt-check {
+  flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: #2e8b4a; color: #fff; font-size: 10px; font-weight: 700; line-height: 1;
 }
-.my-week-col { padding: 18px; }
-.my-week-picks-col,
-.my-week-picked-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.heels-avatar { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
-.my-week-col h3 { font: var(--md-type-title-sm); color: var(--md-sys-color-on-surface); margin: 0 0 10px; }
+
+/* Win-chance ring for the team you're rooting for: a conic-gradient fill
+   (--p = 0-100) with an inner disc punched out by ::before. Fixed colors
+   by band: red under 25%, yellow 25-75%, green over 75%. */
+.guide-ring {
+  --p: 0; --ring: #2e8b4a;
+  position: relative; align-self: center; width: 42px; height: 42px; border-radius: 50%;
+  background: conic-gradient(var(--ring) calc(var(--p) * 1%), var(--md-sys-color-surface-container-highest) 0);
+  display: grid; place-items: center;
+}
+.guide-ring::before { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--mw-row, var(--md-sys-color-surface-container-lowest)); }
+.guide-ring span { position: relative; font: var(--md-type-label-md); font-size: 11px; font-weight: 700; color: var(--md-sys-color-on-surface); }
+.guide-ring.low { --ring: #d93025; }
+.guide-ring.mid { --ring: #e8a900; }
+.guide-ring.high { --ring: #2e8b4a; }
+
+.guide-foot {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; min-width: 0;
+  margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+.guide-impact-value { font: var(--md-type-label-lg); font-weight: 700; white-space: nowrap; color: var(--md-sys-color-on-surface); }
+.gi-arrow { color: #2e8b4a; font-size: 0.85em; }
+.guide-reason { flex: 1; min-width: 0; font: var(--md-type-body-sm); color: var(--md-sys-color-on-surface-variant); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.guide-reason::before { content: "\00B7"; margin-right: 8px; }
+.guide-live { flex-shrink: 0; margin-left: auto; font: var(--md-type-label-sm); font-weight: 700; letter-spacing: 0.04em; color: #fff; background: var(--md-sys-color-error); border-radius: 4px; padding: 1px 6px; }
+.guide-quiet { font: var(--md-type-body-sm); color: var(--md-sys-color-on-surface-variant); text-align: center; padding: 2px 0; }
+.rooting-guide-list > li:not(.guide-row) { color: var(--md-sys-color-on-surface-variant); font: var(--md-type-body-md); }
+
+/* Sized off the card's own width, not the viewport: the middle column can
+   be narrow on a wide screen (~200px at 1100px with the week rail open).
+   There, city names drop so nicknames never truncate. Must come after the
+   base rules above to override them. */
+@container guide (max-width: 300px) {
+  /* Taller rows here: the reason drops to its own footer line instead of
+     truncating. --guide-row-h also drives the 4-row list cap. */
+  .rooting-guide-list { --guide-row-h: 122px; } /* on the list: a container query can't restyle the container itself */
+  .gt-city, .gt-check, .guide-reason::before { display: none; }
+  .guide-row { padding: 8px 8px 6px; column-gap: 8px; }
+  .gt-line { gap: 6px; font-size: 13px; padding-right: 4px; }
+  /* Last resort so a long nickname can't run into the ring. */
+  .gt-nick { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .guide-ring { width: 38px; height: 38px; }
+  .guide-ring span { font-size: 10px; }
+  .guide-foot { flex-wrap: wrap; row-gap: 0; }
+  .guide-reason { flex-basis: 100%; order: 3; }
+}
+
+/* Original theme: card is solid navy, so the empty/quiet text goes light,
+   the switch track goes translucent white with a gold active segment, and
+   the scrollbar thumb goes light (navy-on-navy would vanish). */
+:root[data-theme="original"] .rooting-guide .guide-quiet,
+:root[data-theme="original"] .rooting-guide-list > li:not(.guide-row) { color: var(--md-sys-color-on-primary); }
+:root[data-theme="original"] .guide-seg { background: rgba(255, 255, 255, 0.12); }
+:root[data-theme="original"] .guide-seg-btn { color: rgba(255, 255, 255, 0.8); }
+:root[data-theme="original"] .guide-seg-btn.active { background: var(--brand-gold); color: #1d2d44; }
+:root[data-theme="original"] .rooting-guide-list { scrollbar-color: rgba(255, 255, 255, 0.3) transparent; }
+:root[data-theme="original"] .rooting-guide-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.3); }
 
 /* ---- Season Trend chart ---- */
 .my-week-trend-chart { display: flex; flex-direction: column; align-items: center; gap: 10px; }
@@ -430,105 +743,47 @@ html, body { height: 100%; }
 .trend-swatch-rank { background: var(--trend-rank-color); }
 .my-week-trend-empty { font: var(--md-type-body-md); color: var(--md-sys-color-on-surface-variant); text-align: center; margin: 20px 0; }
 
-/* Original theme: the My Picks and Hate Watch List columns read as the same
-   navy pick-box card used on the Picks tab, not a neutral surface tone —
-   keeps colors consistent between the two places a player's picks show up. */
-:root[data-theme="original"] .my-week-col:not(.my-week-profile) {
-  background: var(--md-sys-color-primary);
-}
-:root[data-theme="original"] .my-week-col:not(.my-week-profile) h3,
-:root[data-theme="original"] .my-week-col:not(.my-week-profile) .pick-box-total,
-:root[data-theme="original"] .my-week-col:not(.my-week-profile) .pick-list li:not(.pick-row),
-:root[data-theme="original"] .my-week-col:not(.my-week-profile) .trend-legend,
-:root[data-theme="original"] .my-week-col:not(.my-week-profile) .my-week-trend-empty {
-  color: var(--md-sys-color-on-primary);
-}
-:root[data-theme="original"] .my-week-col:not(.my-week-profile) .trend-axis-label {
-  fill: var(--md-sys-color-on-primary);
-}
-.my-week-profile {
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-start;
-  text-align: center;
-  gap: 4px;
-  background: none;
-  box-shadow: none;
-}
-.my-week-avatar {
-  width: 160px; height: 160px; border-radius: 50%; object-fit: cover; margin-bottom: 18px;
-  border: 4px solid var(--md-sys-color-primary);
-  box-shadow: var(--md-sys-elevation-1);
-}
-.my-week-name { font: var(--md-type-headline-sm); color: var(--md-sys-color-on-surface); margin-bottom: 4px; }
-.my-week-total-points { font: var(--md-type-title-md); color: var(--md-sys-color-on-surface-variant); margin-bottom: 26px; }
-/* No box of its own on desktop — the two stat boxes just stack in normal
-   flow alongside their siblings, same as before this wrapper existed. */
-.my-week-stats-row { display: contents; }
-.my-week-overall-pos-box {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  margin-bottom: 12px;
-}
-/* Win chance alone read as needlessly bleak early in a week — a single
-   already-decided game elsewhere (e.g. someone else's bonus pick) can
-   crater it to single digits before the caller's own games have even
-   kicked off — so it's shown stacked above the steadier top-3 chance
-   instead of replacing it outright. Both numbers come from the same
-   simulation. Desktop only — the top-3 stat is dropped entirely on mobile
-   (see the 840px breakpoint below), where space is tighter and the
-   original single win-chance number is kept as the only stat shown. */
-/* gap: 32px matches the space above this box (overall-pos-box's 12px
-   margin-bottom + this box's own 20px margin-top) so the win% -> top-3%
-   gap reads the same as the position -> win% gap above it. */
-.my-week-win-chance-box { display: flex; flex-direction: column; align-items: center; gap: 32px; margin-top: 20px; }
-.my-week-chance-stat { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.my-week-overall-pos-rank,
-.my-week-win-chance-pct { font: var(--md-type-display-md); color: var(--md-sys-color-primary); }
-.my-week-overall-pos-label,
-.my-week-win-chance-label { font: var(--md-type-body-md); color: var(--md-sys-color-on-surface-variant); }
+/* Season Trend + empty text on the Original theme's navy card */
+:root[data-theme="original"] .mw-card .trend-legend,
+:root[data-theme="original"] .mw-card .my-week-trend-empty { color: var(--mw-card-fg); }
+:root[data-theme="original"] .mw-card .trend-axis-label { fill: var(--mw-card-fg); }
+:root[data-theme="original"] #my-week-on-your-heels { scrollbar-color: rgba(255, 255, 255, 0.3) transparent; }
+/* Dark theme: the fixed mint "root for" highlight glares on dark rows —
+   a translucent green tint with light-green text instead. */
+:root[data-theme="dark"] .gt-line.root { background: rgba(46, 139, 74, 0.22); color: #b7e4c2; }
 
-/* My Picks / Hate Watch List rows get bigger icons and text than the
-   Picks tab's own pick-row use — that grid packs several narrow cards per
-   row, but these columns only ever hold one, so there's room to spare.
-   min-height pins every one of these rows (My Picks, Most Picked Teams,
-   Players Close Behind — anything using .pick-row inside a My Week card) to
-   the same explicit height instead of leaving it to intrinsic content
-   sizing, which otherwise drifts slightly with font-loading timing (the
-   webfont swapping in changes line-height briefly) and made rows in
-   different cards render at visibly different heights depending on which
-   one happened to paint before vs after the font finished loading. */
-.my-week-col .pick-row { padding: 10px 14px; min-height: 46px; box-sizing: border-box; }
-.my-week-col .pick-row .team-logo { width: 26px; height: 26px; }
-.my-week-col .pick-row .team-name { font: var(--md-type-title-sm); }
-.my-week-col .pick-row .team-points { font: var(--md-type-title-sm); }
-
-/* Players Close Behind: shows exactly 5 rows worth of height, then scrolls
-   internally for anyone beyond that instead of the card growing to fit an
-   arbitrarily long list (a big league could have well more than 5 players
-   within 50 points). 5 rows (46px, see min-height above) + 4 gaps (.pick-list's
-   own 6px gap) = 254px. */
-#my-week-on-your-heels {
-  max-height: 254px;
-  overflow-y: auto;
-  /* Right padding so rows don't butt up against the scrollbar — box-sizing
-     is border-box globally, so this narrows the rows slightly from the
-     right rather than widening the list itself. */
-  padding-right: 8px;
+/* Mid widths: KPIs drop under the identity block instead of squeezing it. */
+@media (max-width: 1240px) {
+  .mw-hero { flex-wrap: wrap; row-gap: 16px; }
+  .mw-kpis { flex-basis: 100%; max-width: none; margin-left: 0; }
+  .mw-kpi:first-child { border-left: 0; padding-left: 0; }
 }
 
+/* Single column: KPIs become a 2x2 tile grid, the two columns flatten so
+   their cards can be re-ordered, and the Rooting Guide goes last. */
 @media (max-width: 900px) {
-  #my-week-section.tab-section:not(.hidden) { min-height: 0; display: block; }
-  .my-week-grid { flex: none; grid-template-columns: 1fr; grid-template-rows: none; }
-  .my-week-profile { align-self: auto; }
-  .my-week-avatar { width: 96px; height: 96px; }
-  /* Mobile keeps just the original single win-chance stat — less space to
-     work with, and top-3 chance is a desktop-only addition. */
-  .my-week-chance-stat-top3 { display: none; }
+  .mw-hero { padding: 16px; border-radius: 16px; }
+  .mw-avatar { width: 60px; height: 60px; }
+  .mw-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .mw-kpi, .mw-kpi:first-child { padding: 10px 12px; border-left: 0; border-radius: 12px; background: rgba(255, 255, 255, 0.1); }
+  .mw-kpi-value { font-size: 24px; }
+  /* stretch, not the desktop grid's align-items: start — in a flex column
+     that would shrink each card to its content (and collapse the Rooting
+     Guide, whose inline-size containment gives it no content width). */
+  .mw-cols { display: flex; flex-direction: column; align-items: stretch; }
+  .mw-col { display: contents; }
+  .mw-picks { order: 1; }
+  .mw-heels { order: 2; }
+  .mw-popular { order: 3; }
+  .mw-trend { order: 4; }
+  .mw-cols .rooting-guide { order: 5; }
+}
+/* Phones: the BONUS chip would squeeze the bonus pick's team name, so it
+   shrinks to a gold star (the row's gold edge still marks it). */
+@media (max-width: 520px) {
+  .mw-bonus { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; }
+  .mw-bonus-text { display: none; }
+  .mw-bonus::before { content: "\2605"; font-size: 13px; line-height: 1; }
 }
 
 /* ---- Picks tab ---- */
@@ -1173,33 +1428,6 @@ html, body { height: 100%; }
      it with a big gap. Toggled in dashboard.js's showSection(). */
   .dashboard-main.chat-active { padding-bottom: 8px; }
 
-  /* 2nd/3rd stack instead of sitting side by side — too narrow otherwise. */
-  .podium-bottom-row { flex-direction: column; }
-  .podium-row { flex-basis: auto; width: 100%; }
-  .podium-name { max-width: 140px; }
-
-  /* Two columns: left is the avatar/name/points identity block, right (wider
-     — 60/40) holds both stat boxes stacked. Earlier attempts placed the two
-     stat boxes as separate grid items and tried to center each independently
-     against the avatar or a multi-row span — since their text wraps to a
-     different number of lines, that never lined them up with each other.
-     Here .my-week-stats-row is a real flex column (not display: contents)
-     occupying one single grid cell spanning the full left-column height, so
-     its own flex centering keeps its two children centered as a pair,
-     immune to whatever height either one's text wraps to. */
-  .my-week-profile {
-    display: grid; grid-template-columns: 2fr 3fr; grid-template-rows: auto auto auto;
-    column-gap: 12px; row-gap: 4px; align-items: center;
-  }
-  .my-week-avatar { grid-column: 1; grid-row: 1; justify-self: center; margin-bottom: 0; }
-  .my-week-name { grid-column: 1; grid-row: 2; margin-bottom: 0; }
-  .my-week-total-points { grid-column: 1; grid-row: 3; margin-bottom: 0; }
-  .my-week-stats-row {
-    grid-column: 2; grid-row: 1 / 4;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
-  }
-  .my-week-overall-pos-box,
-  .my-week-win-chance-box { margin: 0; }
 
   /* align-items: stretch — the base rule's flex-start (needed for the
      desktop row layout, so the grid and the matchups panel don't stretch
