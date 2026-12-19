@@ -7,16 +7,29 @@ import * as store from "../store.js";
 import { getGames } from "../espn/poller.js";
 import { computeScores } from "../scoring.js";
 import { simulateWeekChances } from "../winProbability.js";
-import { sortedScoredWeeks, resolveWeekWinners } from "../weekWinners.js";
+import { sortedScoredWeeks, resolveWeekWinners, isWeekComplete } from "../weekWinners.js";
+import { getCached, setCached } from "../hofCache.js";
 
 const router = Router({ mergeParams: true }); // mergeParams lets it see :id from the parent mount
 
 const TOTAL_WEEKS = 18;
 
 // Shared across both Hall of Fame routes below (not one each) — they're the
-// two endpoints that read archived-season data straight from Firestore on
-// every call, so 3/hour caps the combined cost of hammering either one.
+// two endpoints that read archived-season data straight from Firestore, so
+// 3/hour caps the combined cost of hammering either one. Only cache MISSES
+// count against it (see serveCachedOrRateLimit): a finished season never
+// changes, so once anyone in the league has loaded it, the result is saved
+// to the Pi's disk (hofCache.js) and served to every member/device from
+// there forever — Firestore is only ever read once per league per season.
 const hallOfFameRateLimit = createRateLimiter({ max: 3, windowMs: 60 * 60 * 1000 });
+
+function serveCachedOrRateLimit(getKey) {
+  return (req, res, next) => {
+    const cached = getCached(getKey(req));
+    if (cached) return res.json(cached);
+    hallOfFameRateLimit(req, res, next);
+  };
+}
 
 function requireLeagueMember(req, res, next) {
   const league = store.getLeague(req.params.id);
@@ -66,15 +79,52 @@ router.get("/scores", requireAuth, requireLeagueMember, (req, res) => {
   res.json(scoresWithNames(scores, req.league));
 });
 
-// GET /api/leagues/:id/stats — in-season fun stats
+// Every player's "chance to win the week" — the exact figure My Week shows
+// each of them (simulateWeekChances, run once per player). That's one full
+// enumeration per player, measured at ~2s for a 16-player league with 16
+// games still undecided (on a desktop; the Pi is slower), so results are
+// cached per league+week and only recomputed when the inputs actually
+// change: the week's games (scores/clock/odds) or the submitted picks.
+// Early in the week — the expensive case — nothing changes for days.
+const weekChanceCache = new Map(); // `${leagueId}:${weekKey}` -> { inputKey, chances }
+
+function weekWinChances(leagueId, picksMap, gamesForWeek, weekKey) {
+  const weekPicks = [...picksMap.entries()]
+    .filter(([, weeksMap]) => weeksMap.get(weekKey))
+    .map(([uid, weeksMap]) => [uid, weeksMap.get(weekKey)]);
+  const inputKey = JSON.stringify([gamesForWeek, weekPicks]);
+  const cacheKey = `${leagueId}:${weekKey}`;
+  const cached = weekChanceCache.get(cacheKey);
+  if (cached?.inputKey === inputKey) return cached.chances;
+
+  const chances = {};
+  for (const [uid] of weekPicks) {
+    chances[uid] = simulateWeekChances(picksMap, gamesForWeek, weekKey, uid).winChancePct;
+  }
+  weekChanceCache.set(cacheKey, { inputKey, chances });
+  return chances;
+}
+
+// GET /api/leagues/:id/stats?week=N — in-season fun stats. `week` (the
+// dashboard's current week) is optional; with it, each player also gets
+// winChancePct, their chance to win that week.
 router.get("/stats", requireAuth, requireLeagueMember, (req, res) => {
   const league = req.league;
   const games = getGames();
-  const scores = computeScores(submittedSeasonPicks(league), games);
+  const picksMap = submittedSeasonPicks(league);
+  const scores = computeScores(picksMap, games);
+
+  const weekNum = parseInt(req.query.week, 10);
+  const gamesForWeek = games.find((g) => g.week === weekNum)?.games || [];
+  const winChances = gamesForWeek.length ? weekWinChances(req.params.id, picksMap, gamesForWeek, `week${weekNum}`) : {};
 
   const sortedWeeks = sortedScoredWeeks(scores);
   const resolved = resolveWeekWinners(scores, games);
   const weekWinners = Object.fromEntries(sortedWeeks.map((w) => [w, resolved[w].winners]));
+  // Win % is "so far": only weeks whose games are all final count, on both
+  // sides of the fraction. Every submitted member has picks for all 18 weeks,
+  // so dividing by weeks-with-picks would always divide by 18.
+  const completedWeeks = sortedWeeks.filter((w) => isWeekComplete(games, parseInt(w.replace("week", ""), 10)));
 
   const stats = Object.entries(scores).map(([uid, data]) => {
     let highestWeek = null;
@@ -85,7 +135,7 @@ router.get("/stats", requireAuth, requireLeagueMember, (req, res) => {
     }
 
     const weeksWon = sortedWeeks.filter((w) => weekWinners[w].includes(uid)).length;
-    const totalWeeksPlayed = Object.keys(data.weeks).length;
+    const completedWeeksWon = completedWeeks.filter((w) => weekWinners[w].includes(uid)).length;
 
     let currentStreak = 0;
     for (let i = sortedWeeks.length - 1; i >= 0; i--) {
@@ -98,8 +148,9 @@ router.get("/stats", requireAuth, requireLeagueMember, (req, res) => {
       displayName: league.members.get(uid)?.displayName || null,
       highestWeek,
       weeksWon,
-      winPct: totalWeeksPlayed ? weeksWon / totalWeeksPlayed : 0,
+      winPct: completedWeeks.length ? completedWeeksWon / completedWeeks.length : 0,
       currentStreak,
+      winChancePct: winChances[uid] ?? null,
     };
   });
 
@@ -223,14 +274,20 @@ router.get("/my-week", requireAuth, requireLeagueMember, (req, res) => {
 // scopes the read to just this league's own season count instead of the old
 // collectionGroup("weeks") scan, which read every week, for every user, in
 // every league, every time this endpoint was hit.
-router.get("/seasons", requireAuth, hallOfFameRateLimit, requireLeagueMember, async (req, res) => {
+//
+// Cached per league + current season year: the list of finished seasons can
+// only change when the season rolls over, which changes the key.
+const seasonsCacheKey = (req) => `seasons-${req.params.id}-${store.getSeasonConfig().year}`;
+router.get("/seasons", requireAuth, requireLeagueMember, serveCachedOrRateLimit(seasonsCacheKey), async (req, res) => {
   const leagueId = req.params.id;
   const currentYear = String(store.getSeasonConfig().year);
 
   const yearRefs = await db.collection("leagues").doc(leagueId).collection("seasons").listDocuments();
   const years = yearRefs.map((ref) => ref.id).filter((year) => year !== currentYear);
+  years.sort((a, b) => b.localeCompare(a));
 
-  res.json(years.sort((a, b) => b.localeCompare(a)));
+  setCached(seasonsCacheKey(req), years);
+  res.json(years);
 });
 
 // Longest consecutive run of weekly wins anywhere in the season (not just a
@@ -286,7 +343,8 @@ function computeSeasonAwardsPerUser(scores, games) {
 }
 
 // GET /api/leagues/:id/seasons/:year — Hall of Fame awards for a finished season
-router.get("/seasons/:year", requireAuth, hallOfFameRateLimit, requireLeagueMember, async (req, res) => {
+const awardsCacheKey = (req) => `awards-${req.params.id}-${req.params.year}`;
+router.get("/seasons/:year", requireAuth, requireLeagueMember, serveCachedOrRateLimit(awardsCacheKey), async (req, res) => {
   const leagueId = req.params.id;
   const year = req.params.year;
   const league = req.league;
@@ -392,7 +450,7 @@ router.get("/seasons/:year", requireAuth, hallOfFameRateLimit, requireLeagueMemb
   const mostBonusesWon = buildAward((s) => s.bonusesWon);
   const mostTies = buildAward((s) => s.tiedWeeks);
 
-  res.json({
+  const awards = {
     year: parseInt(year, 10),
     champion,
     woodenSpoon,
@@ -402,7 +460,10 @@ router.get("/seasons/:year", requireAuth, hallOfFameRateLimit, requireLeagueMemb
     mostBonusesWon,
     mostTies,
     standings: standings.map(({ uid, displayName, overall }) => ({ uid, displayName, overall })),
-  });
+  };
+  // Never cache the in-progress season — its results are still changing.
+  if (year !== String(store.getSeasonConfig().year)) setCached(awardsCacheKey(req), awards);
+  res.json(awards);
 });
 
 // GET /api/leagues/:id/picks/me

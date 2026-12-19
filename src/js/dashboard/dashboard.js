@@ -103,7 +103,7 @@ async function fetchDates() {
 async function fetchLeagueScores(leagueId) { return authedFetch(`/api/leagues/${leagueId}/scores`); }
 async function fetchMyLeagues() { return authedFetch("/api/leagues/mine"); }
 async function fetchMyWeek(leagueId, week) { return authedFetch(`/api/leagues/${leagueId}/my-week?week=${week}`); }
-async function fetchLeagueStats(leagueId) { return authedFetch(`/api/leagues/${leagueId}/stats`); }
+async function fetchLeagueStats(leagueId, week) { return authedFetch(`/api/leagues/${leagueId}/stats?week=${week}`); }
 async function fetchSeasonHistory(leagueId, year) { return authedFetch(`/api/leagues/${leagueId}/seasons/${year}`); }
 async function fetchLeagueSeasons(leagueId) { return authedFetch(`/api/leagues/${leagueId}/seasons`); }
 async function fetchLeagueDetail(leagueId) { return authedFetch(`/api/leagues/${leagueId}`); }
@@ -716,7 +716,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   async function loadSeasonStats() {
     statsSeasonBody.innerHTML = "<tr><td colspan='4'>Loading...</td></tr>";
     try {
-      const stats = await fetchLeagueStats(currentLeagueId);
+      // Win % = each player's chance to win the real current week (same
+      // figure My Week shows them), not whichever week strip button is active.
+      const statsWeek = await getCurrentWeek();
+      document.getElementById("stats-win-chance-label").textContent = `Week ${statsWeek} Win Chance`;
+      const stats = await fetchLeagueStats(currentLeagueId, statsWeek);
       statsSeasonBody.innerHTML = "";
       if (stats.length === 0) {
         statsSeasonBody.innerHTML = "<tr><td colspan='4'>No picks made yet this season.</td></tr>";
@@ -727,7 +731,7 @@ document.addEventListener("DOMContentLoaded", async () => {
           <td>${s.displayName || "Unknown"}</td>
           <td>${s.highestWeek ? `<span class="stats-hw"><span class="stats-hw-wk">${s.highestWeek.week.replace("week", "Week ")}</span><span class="stats-hw-pts">${s.highestWeek.total}</span></span>` : "--"}</td>
           <td>${s.weeksWon}</td>
-          <td>${Math.round(s.winPct * 100)}%</td>
+          <td>${s.winChancePct != null ? `${s.winChancePct}%` : "--"}</td>
         `;
         statsSeasonBody.appendChild(tr);
       });

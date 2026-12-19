@@ -16,7 +16,7 @@ export function sortedScoredWeeks(scores) {
 }
 
 // A week is final once it has games and every one of them is Completed.
-function isWeekComplete(games, n) {
+export function isWeekComplete(games, n) {
   const weekGames = games.find((g) => g.week === n)?.games || [];
   return weekGames.length > 0 && weekGames.every((g) => g.status === "Completed");
 }
